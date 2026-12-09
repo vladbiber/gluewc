@@ -5272,7 +5272,7 @@ focusclient(Client *c, int lift)
 {
 	struct wlr_surface *old = seat->keyboard_state.focused_surface;
 	int unused_lx, unused_ly, old_client_type;
-	Client *old_c = NULL;
+	Client *old_c = NULL, *w;
 	LayerSurface *old_l = NULL;
 
 	if (locked)
@@ -5298,6 +5298,12 @@ focusclient(Client *c, int lift)
 		selmon = c->mon;
 		if (c->ftl)
 			wlr_foreign_toplevel_handle_v1_set_activated(c->ftl, 1);
+		/* focus coming from a layer surface left the window before it marked active */
+		wl_list_for_each(w, &clients, link)
+			if (w != c && w->ftl && (w->ftl->state & WLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_ACTIVATED)) {
+				wlr_foreign_toplevel_handle_v1_set_activated(w->ftl, 0);
+				client_activate_surface(client_surface(w), 0);
+			}
 
 		/* Don't change border color if there is an exclusive focus or we are
 		 * handling a drag operation */

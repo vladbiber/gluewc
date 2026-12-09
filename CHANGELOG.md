@@ -213,6 +213,9 @@
 
 ### Fixed
 
+- Only one window is reported active to taskbars and docks: focus coming back
+  from a layer surface (a launcher, a home screen) to another window left the
+  window before it marked active too.
 - A keybinding that spawns a program which is not installed no longer dumps
   core. The forked child still shares the compositor's wlroots and GL state, so
   reporting the failure through `die()` ran the exit handlers over that state,
