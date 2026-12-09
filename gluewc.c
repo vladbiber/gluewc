@@ -9031,7 +9031,9 @@ readconfig(void)
 	outcfgs = NULL;
 	noutcfgs = 0;
 
-	if ((env = getenv("XDG_CONFIG_HOME")))
+	if ((env = getenv("GLUEWC_CONFIG")) && *env)
+		snprintf(path, sizeof path, "%s", env);
+	else if ((env = getenv("XDG_CONFIG_HOME")))
 		snprintf(path, sizeof path, "%s/gluewc/config.conf", env);
 	else if ((env = getenv("HOME")))
 		snprintf(path, sizeof path, "%s/.config/gluewc/config.conf", env);

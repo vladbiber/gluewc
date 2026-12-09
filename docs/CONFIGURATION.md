@@ -1,7 +1,8 @@
 # Configuration
 
 gluewc reads `~/.config/gluewc/config.conf`. The installed session creates it
-from `config.def.conf` on first login.
+from `config.def.conf` on first login. `GLUEWC_CONFIG=/path/file.conf` points
+gluewc at another file, so a second session (the handheld one) keeps its own.
 
 ## Saving applies
 

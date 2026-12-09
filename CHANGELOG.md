@@ -4,6 +4,7 @@
 
 ### Added
 
+- `GLUEWC_CONFIG` picks the config file, for sessions that keep their own.
 - `handheld = true`: every new window opens on a workspace of its own, the
   first empty one, and that workspace is shown. Dialogs stay over their parent.
 - Touchscreens: touches go to the window under the finger, while the overview
