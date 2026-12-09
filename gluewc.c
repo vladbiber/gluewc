@@ -721,6 +721,8 @@ static char cfg_path[512];
 static char fullscreen_apps[512] = "steam_app_* cs2 org.vinegarhq.Sober";
 /* a visible full screen window keeps the session awake (X11 games send no inhibitor) */
 static int idle_inhibit_fullscreen = 1;
+/* every new window gets a workspace of its own and is shown (handheld consoles) */
+static int handheld;
 static int overview_button_swallow;
 static double overview_swipe_dx, overview_swipe_dy;
 static int overview_swipe_active, overview_swipe_triggered;
@@ -1490,6 +1492,26 @@ fullscreenapp(Client *c)
 	return 0;
 }
 
+/* the shown workspace when no tiled window holds it, else the next empty one */
+static int
+freews(Monitor *m)
+{
+	Client *w;
+	unsigned int i, ws;
+	int used;
+
+	for (i = 0; i < NUMWS; i++) {
+		ws = (m->ws + i) % NUMWS;
+		used = 0;
+		wl_list_for_each(w, &clients, link)
+			if (w->mon == m && w->ws == ws && !w->isfloating && !client_is_unmanaged(w))
+				used = 1;
+		if (!used)
+			return (int)ws;
+	}
+	return -1;
+}
+
 void
 applyrules(Client *c)
 {
@@ -1517,7 +1539,11 @@ applyrules(Client *c)
 	}
 
 	c->isfloating |= client_is_float_type(c);
+	if (handheld && ws < 0 && !c->isfloating && mon)
+		ws = freews(mon);
 	setmon(c, mon, ws);
+	if (handheld && mon == selmon && ws >= 0 && (unsigned int)ws != mon->ws)
+		viewws(&(Arg){.ui = (unsigned int)ws});
 }
 
 void
@@ -9090,6 +9116,8 @@ readconfig(void)
 			cfgcolor(v, rootcolor);
 		} else if (!strcmp(k, "idle_inhibit_fullscreen")) {
 			idle_inhibit_fullscreen = !strcmp(v, "true") || !strcmp(v, "1");
+		} else if (!strcmp(k, "handheld")) {
+			handheld = !strcmp(v, "true") || !strcmp(v, "1");
 		} else if (!strcmp(k, "fullscreen_apps")) {
 			snprintf(fullscreen_apps, sizeof fullscreen_apps, "%s", v);
 		} else if (!strcmp(k, "warp_pointer")) {
