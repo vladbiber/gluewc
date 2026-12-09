@@ -59,6 +59,7 @@
 #include <wlr/types/wlr_session_lock_v1.h>
 #include <wlr/types/wlr_single_pixel_buffer_v1.h>
 #include <wlr/types/wlr_subcompositor.h>
+#include <wlr/types/wlr_touch.h>
 #include <wlr/types/wlr_viewporter.h>
 #include <wlr/types/wlr_virtual_keyboard_v1.h>
 #include <wlr/types/wlr_virtual_pointer_v1.h>
@@ -582,6 +583,14 @@ static void gesturebegin(uint32_t fingers);
 static void gestureupdate(uint32_t fingers, double dx, double dy);
 static void swipebeginnotify(struct wl_listener *listener, void *data);
 static void swipeendnotify(struct wl_listener *listener, void *data);
+static void gestureend(int cancelled, uint32_t time);
+static void touchcancel(struct wl_listener *listener, void *data);
+static void touchdown(struct wl_listener *listener, void *data);
+static void touchframe(struct wl_listener *listener, void *data);
+static void touchmap(void);
+static void touchmotion(struct wl_listener *listener, void *data);
+static void createtouch(struct wlr_touch *touch);
+static void touchup(struct wl_listener *listener, void *data);
 static void swipeupdatenotify(struct wl_listener *listener, void *data);
 static void pointerfocus(Client *c, struct wlr_surface *surface,
 		double sx, double sy, uint32_t time);
@@ -728,6 +737,23 @@ static struct {
 	uint32_t lastframe;
 } wsdrag;
 static uint32_t gesture_time;
+
+/* fingers on the touchscreen, in layout coordinates; ox/oy is the surface origin */
+typedef struct {
+	int32_t id;
+	double x, y, ox, oy;
+} TouchPoint;
+typedef struct {
+	struct wlr_touch *touch;
+	struct wl_listener destroy;
+	struct wl_list link;
+} TouchDevice;
+static struct wl_list touch_devices = {&touch_devices, &touch_devices};
+static TouchPoint touch_pts[16];
+static int touch_n;
+static int32_t touch_emu = -1; /* the finger acting as the left mouse button */
+static int touch_gesture; /* 1 swiping, 2 ended and waiting for all fingers to lift */
+static double touch_gdx, touch_gdy;
 static Client *overview_drag_client;
 static Client *overview_focus_client;
 static int overview_dragging;
@@ -800,6 +826,11 @@ static struct wl_listener cursor_pinch_end = {.notify = pinchendnotify};
 static struct wl_listener cursor_pinch_update = {.notify = pinchupdatenotify};
 static struct wl_listener cursor_swipe_begin = {.notify = swipebeginnotify};
 static struct wl_listener cursor_swipe_end = {.notify = swipeendnotify};
+static struct wl_listener cursor_touch_cancel = {.notify = touchcancel};
+static struct wl_listener cursor_touch_down = {.notify = touchdown};
+static struct wl_listener cursor_touch_frame = {.notify = touchframe};
+static struct wl_listener cursor_touch_motion = {.notify = touchmotion};
+static struct wl_listener cursor_touch_up = {.notify = touchup};
 static struct wl_listener cursor_swipe_update = {.notify = swipeupdatenotify};
 static struct wl_listener gpu_reset = {.notify = gpureset};
 static struct wl_listener layout_change = {.notify = updatemons};
@@ -2092,8 +2123,14 @@ swipeendnotify(struct wl_listener *listener, void *data)
 {
 	struct wlr_pointer_swipe_end_event *event = data;
 
+	gestureend(event->cancelled, event->time_msec);
+}
+
+void
+gestureend(int cancelled, uint32_t time)
+{
 	if (wsdrag.active)
-		wsdragend(event->cancelled, event->time_msec);
+		wsdragend(cancelled, time);
 	overview_swipe_active = 0;
 	overview_swipe_triggered = 0;
 	overview_swipe_dx = overview_swipe_dy = 0.0;
@@ -3910,6 +3947,11 @@ cleanuplisteners(void)
 	wl_list_remove(&cursor_swipe_begin.link);
 	wl_list_remove(&cursor_swipe_end.link);
 	wl_list_remove(&cursor_swipe_update.link);
+	wl_list_remove(&cursor_touch_cancel.link);
+	wl_list_remove(&cursor_touch_down.link);
+	wl_list_remove(&cursor_touch_frame.link);
+	wl_list_remove(&cursor_touch_motion.link);
+	wl_list_remove(&cursor_touch_up.link);
 	wl_list_remove(&cursor_pinch_begin.link);
 	wl_list_remove(&cursor_pinch_update.link);
 	wl_list_remove(&cursor_pinch_end.link);
@@ -5495,6 +5537,9 @@ inputdevice(struct wl_listener *listener, void *data)
 	case WLR_INPUT_DEVICE_POINTER:
 		createpointer(wlr_pointer_from_input_device(device));
 		break;
+	case WLR_INPUT_DEVICE_TOUCH:
+		createtouch(wlr_touch_from_input_device(device));
+		break;
 	default:
 		/* TODO handle other input device types */
 		break;
@@ -5507,6 +5552,8 @@ inputdevice(struct wl_listener *listener, void *data)
 	caps = WL_SEAT_CAPABILITY_POINTER;
 	if (!wl_list_empty(&kb_group->wlr_group->devices))
 		caps |= WL_SEAT_CAPABILITY_KEYBOARD;
+	if (device->type == WLR_INPUT_DEVICE_TOUCH || (seat->capabilities & WL_SEAT_CAPABILITY_TOUCH))
+		caps |= WL_SEAT_CAPABILITY_TOUCH;
 	wlr_seat_set_capabilities(seat, caps);
 }
 
@@ -9301,6 +9348,11 @@ setup(void)
 	wl_signal_add(&cursor->events.swipe_begin, &cursor_swipe_begin);
 	wl_signal_add(&cursor->events.swipe_update, &cursor_swipe_update);
 	wl_signal_add(&cursor->events.swipe_end, &cursor_swipe_end);
+	wl_signal_add(&cursor->events.touch_cancel, &cursor_touch_cancel);
+	wl_signal_add(&cursor->events.touch_down, &cursor_touch_down);
+	wl_signal_add(&cursor->events.touch_frame, &cursor_touch_frame);
+	wl_signal_add(&cursor->events.touch_motion, &cursor_touch_motion);
+	wl_signal_add(&cursor->events.touch_up, &cursor_touch_up);
 	wl_signal_add(&cursor->events.pinch_begin, &cursor_pinch_begin);
 	wl_signal_add(&cursor->events.pinch_update, &cursor_pinch_update);
 	wl_signal_add(&cursor->events.pinch_end, &cursor_pinch_end);
@@ -10014,6 +10066,7 @@ updatemons(struct wl_listener *listener, void *data)
 	if (overview_visible)
 		overviewrelayout();
 	saveoutputstate();
+	touchmap();
 }
 
 void
@@ -10024,6 +10077,254 @@ updatetitle(struct wl_listener *listener, void *data)
 	if (c->ftl && title)
 		wlr_foreign_toplevel_handle_v1_set_title(c->ftl, title);
 	ipcnotifyall();
+}
+
+static TouchPoint *
+touchfind(int32_t id)
+{
+	int i;
+
+	for (i = 0; i < touch_n; i++)
+		if (touch_pts[i].id == id)
+			return &touch_pts[i];
+	return NULL;
+}
+
+/* the screen is the one the device names, otherwise the built-in panel; wlr_cursor
+ * only applies an output's rotation to a mapped device, hence the lone monitor case */
+void
+touchmap(void)
+{
+	TouchDevice *d;
+	Monitor *m;
+
+	wl_list_for_each(d, &touch_devices, link) {
+		struct wlr_output *o = NULL;
+
+		wl_list_for_each(m, &mons, link) {
+			const char *name = m->wlr_output->name;
+
+			if (d->touch->output_name ? !strcmp(name, d->touch->output_name)
+					: !o && (!strncmp(name, "eDP", 3) || !strncmp(name, "DSI", 3)
+						|| !strncmp(name, "LVDS", 4)))
+				o = m->wlr_output;
+		}
+		if (!o && wl_list_length(&mons) == 1) {
+			m = wl_container_of(mons.next, m, link);
+			o = m->wlr_output;
+		}
+		wlr_cursor_map_input_to_output(cursor, &d->touch->base, o);
+	}
+}
+
+static void
+touchdevicedestroy(struct wl_listener *listener, void *data)
+{
+	TouchDevice *d = wl_container_of(listener, d, destroy);
+
+	wl_list_remove(&d->destroy.link);
+	wl_list_remove(&d->link);
+	free(d);
+}
+
+void
+createtouch(struct wlr_touch *touch)
+{
+	TouchDevice *d = ecalloc(1, sizeof(*d));
+
+	d->touch = touch;
+	wl_list_insert(&touch_devices, &d->link);
+	LISTEN(&touch->base.events.destroy, &d->destroy, touchdevicedestroy);
+	wlr_cursor_attach_input_device(cursor, &touch->base);
+	touchmap();
+}
+
+static void
+touchbutton(uint32_t time, enum wl_pointer_button_state state)
+{
+	struct wlr_pointer_button_event event = {
+		.time_msec = time, .button = BTN_LEFT, .state = state };
+
+	buttonpress(NULL, &event);
+	wlr_seat_pointer_notify_frame(seat);
+}
+
+static void
+touchpointermove(uint32_t time, double lx, double ly)
+{
+	wlr_cursor_warp(cursor, NULL, lx, ly);
+	motionnotify(time, NULL, 0, 0, 0, 0);
+	wlr_seat_pointer_notify_frame(seat);
+}
+
+/* the fourth finger takes the touches back from the clients and starts the
+ * same swipe a touchpad would */
+static void
+touchgesturebegin(uint32_t time)
+{
+	double x = 0, y = 0;
+	Monitor *m;
+	int i, n;
+
+	if (touch_emu >= 0) {
+		touch_emu = -1;
+		touchbutton(time, WL_POINTER_BUTTON_STATE_RELEASED);
+	}
+	/* the bound guards against a grab that keeps its points after a cancel */
+	for (n = wlr_seat_touch_num_points(seat); n > 0; n--) {
+		struct wlr_touch_point *point = wl_container_of(
+				seat->touch_state.touch_points.next, point, link);
+
+		if (wl_list_empty(&seat->touch_state.touch_points))
+			break;
+		wlr_seat_touch_notify_cancel(seat, point->client);
+	}
+	for (i = 0; i < touch_n; i++) {
+		x += touch_pts[i].x / touch_n;
+		y += touch_pts[i].y / touch_n;
+	}
+	gesturebegin(4);
+	/* the gesture belongs to the touched monitor, not to the cursor's */
+	m = xytomon(x, y);
+	if (overview_swipe_active && overviewvalid(m))
+		selmon = m;
+	gesture_time = time;
+	touch_gdx = touch_gdy = 0.0;
+	touch_gesture = 1;
+}
+
+void
+touchdown(struct wl_listener *listener, void *data)
+{
+	struct wlr_touch_down_event *event = data;
+	struct wlr_surface *surface = NULL;
+	Client *c = NULL;
+	TouchPoint *p;
+	double lx, ly, sx = 0, sy = 0;
+
+	wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
+	if (!(p = touchfind(event->touch_id))) {
+		if (touch_n == LENGTH(touch_pts))
+			return;
+		p = &touch_pts[touch_n++];
+	}
+	wlr_cursor_absolute_to_layout_coords(cursor, &event->touch->base,
+			event->x, event->y, &lx, &ly);
+	*p = (TouchPoint){ .id = event->touch_id, .x = lx, .y = ly };
+
+	if (touch_gesture)
+		return;
+	if (touch_n == 4 && !locked) {
+		touchgesturebegin(event->time_msec);
+		return;
+	}
+
+	xytonode(lx, ly, &surface, &c, NULL, &sx, &sy);
+	if (surface && !overview_visible && !overview_button_swallow
+			&& wlr_surface_accepts_touch(surface, seat)) {
+		if (touch_n == 1) {
+			selmon = xytomon(lx, ly);
+			if (!locked && c && (!client_is_unmanaged(c) || client_wants_focus(c)))
+				focusclient(c, 1);
+		}
+		p->ox = lx - sx;
+		p->oy = ly - sy;
+		wlr_seat_touch_notify_down(seat, surface, event->time_msec,
+				event->touch_id, sx, sy);
+	} else if (touch_n == 1) {
+		/* the overview and clients without touch support get a mouse */
+		touch_emu = event->touch_id;
+		touchpointermove(event->time_msec, lx, ly);
+		touchbutton(event->time_msec, WL_POINTER_BUTTON_STATE_PRESSED);
+	}
+}
+
+void
+touchmotion(struct wl_listener *listener, void *data)
+{
+	struct wlr_touch_motion_event *event = data;
+	struct wlr_touch_point *point;
+	struct wlr_surface *surface = NULL;
+	TouchPoint *p = touchfind(event->touch_id);
+	double lx, ly, sx = 0, sy = 0;
+
+	if (!p)
+		return;
+	wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
+	wlr_cursor_absolute_to_layout_coords(cursor, &event->touch->base,
+			event->x, event->y, &lx, &ly);
+	if (touch_gesture) {
+		/* per finger, so a finger lost mid-swipe cannot make the sum jump */
+		if (touch_gesture == 1) {
+			touch_gdx += (lx - p->x) / touch_n;
+			touch_gdy += (ly - p->y) / touch_n;
+			gesture_time = event->time_msec;
+		}
+	} else if (event->touch_id == touch_emu) {
+		touchpointermove(event->time_msec, lx, ly);
+	} else if ((point = wlr_seat_touch_get_point(seat, event->touch_id))) {
+		/* the window may have moved since the finger landed on it */
+		xytonode(lx, ly, &surface, NULL, NULL, &sx, &sy);
+		if (surface == point->surface) {
+			p->ox = lx - sx;
+			p->oy = ly - sy;
+		}
+		wlr_seat_touch_notify_motion(seat, event->time_msec, event->touch_id,
+				lx - p->ox, ly - p->oy);
+	}
+	p->x = lx;
+	p->y = ly;
+}
+
+void
+touchframe(struct wl_listener *listener, void *data)
+{
+	wlr_seat_touch_notify_frame(seat);
+	if (touch_gesture == 1 && (touch_gdx != 0.0 || touch_gdy != 0.0)) {
+		gestureupdate(4, touch_gdx, touch_gdy);
+		touch_gdx = touch_gdy = 0.0;
+	}
+}
+
+/* like libinput, the first finger to lift ends the swipe */
+static void
+touchlift(int32_t id, uint32_t time, int cancelled)
+{
+	struct wlr_touch_point *point;
+	TouchPoint *p = touchfind(id);
+
+	if (!p)
+		return;
+	*p = touch_pts[--touch_n];
+	if (touch_gesture) {
+		if (touch_gesture == 1)
+			gestureend(cancelled, time);
+		touch_gesture = touch_n ? 2 : 0;
+	} else if (id == touch_emu) {
+		touch_emu = -1;
+		touchbutton(time, WL_POINTER_BUTTON_STATE_RELEASED);
+	} else if (!cancelled) {
+		wlr_seat_touch_notify_up(seat, time, id);
+	} else if ((point = wlr_seat_touch_get_point(seat, id))) {
+		wlr_seat_touch_notify_cancel(seat, point->client);
+	}
+}
+
+void
+touchup(struct wl_listener *listener, void *data)
+{
+	struct wlr_touch_up_event *event = data;
+
+	wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
+	touchlift(event->touch_id, event->time_msec, 0);
+}
+
+void
+touchcancel(struct wl_listener *listener, void *data)
+{
+	struct wlr_touch_cancel_event *event = data;
+
+	touchlift(event->touch_id, event->time_msec, 1);
 }
 
 void

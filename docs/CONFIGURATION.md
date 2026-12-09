@@ -304,6 +304,12 @@ software boost above it.
 
 Touchpad gesture availability depends on libinput and the hardware.
 
+On a touchscreen, one to three fingers belong to the application under them.
+The overview and windows without touch support see the first finger as a left
+mouse button. A fourth finger cancels those touches and starts the four-finger
+touchpad swipe, with `swipe_distance` measured in screen pixels. The session
+lock keeps all touches.
+
 ## Monitors
 
 Every output can be set up from the config file, and a saved change is applied
