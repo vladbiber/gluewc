@@ -151,6 +151,8 @@ Actions:
 | `wm:reload` | reload the runtime config |
 | `wm:overview` | toggle overview |
 | `wm:toggle_opacity` | toggle configured window opacity |
+| `wm:xr` | XR band on or off for the focused monitor |
+| `wm:xr_recenter` | put the current workspace straight ahead again |
 | `wm:kill` | close the focused client |
 | `wm:mode:insert`, `wm:mode:normal` | switch keyboard mode |
 | `wm:focus_left/right/up/down` | directional focus |
@@ -377,6 +379,28 @@ source it is copying right now. `gluewc-msg outputs` prints the file. The
 glueqs settings panel has a Monitors page built on it: it draws the layout,
 lets you drag screens around, pick modes and scales, mirror one or all, and
 writes the `output` lines above.
+
+## XR glasses
+
+On VITURE glasses (or any output picked with `xr_output`) the workspaces hang
+side by side in a band around you, fixed in the room. The current one is a
+card straight ahead and its neighbours sit to the left and right; turn your
+head and the band stays put, and the workspace you look at past half way
+becomes the focused one. Mod+1..9 slides that workspace in front of you,
+clicking a card beside focuses it, a fullscreen window stays in front of your
+eyes on its own.
+
+```ini
+xr_output = auto   # auto finds a VITURE, off, or an output name (gluewc-msg outputs)
+xr_size   = 80     # how much of the view one workspace takes, 30-100 percent
+xr_fov    = 44.5   # diagonal field of view of the glasses, in degrees
+```
+
+Head tracking comes from [XRLinuxDriver](https://github.com/wheaney/XRLinuxDriver).
+Run it in external mode (`xr_driver_cli -em`) so the head no longer moves the
+mouse. Without the driver the band does not move: the neighbours just peek in
+at the edges. Mod+X recenters, Mod+Shift+X turns the band on or off. Only
+turning left and right is followed, and the drift layout keeps its own canvas.
 
 ## Bars and shells
 

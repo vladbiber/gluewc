@@ -10,6 +10,7 @@ compile_commands.json
 tests/vkbd
 tests/wshot
 tests/vptr
+tests/xrpose
 tests/*.ppm
 tests/wlpower
 tests/wlpower.c

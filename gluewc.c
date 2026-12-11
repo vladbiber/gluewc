@@ -4,6 +4,9 @@
 #include <fnmatch.h>
 #include <getopt.h>
 #include <sys/inotify.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
+#include <strings.h>
 #include <limits.h>
 #include <libinput.h>
 #include <linux/input-event-codes.h>
@@ -209,6 +212,7 @@ struct Client {
 	uint32_t resizeat; /* when that serial was sent, in ms */
 	double bufscale; /* scale painted on this client's buffers, 1 = untouched */
 	int offscreen; /* nothing of it lies on its monitor, so it is not drawn */
+	int xroff; /* how far the XR band has it moved sideways right now */
 };
 
 typedef struct {
@@ -326,6 +330,12 @@ struct Monitor {
 	char mirror_of[64]; /* configured source, "" for none */
 	Monitor *mirror_src; /* the source it copies right now, or NULL */
 	int mirroring;
+	/* XR glasses: the workspaces hang side by side around the head */
+	int xr, xrforce, xrcinema, xrlook;
+	unsigned int xrmask; /* workspaces drawn in the band */
+	double xrbase, xrshown; /* workspace straight ahead at the reference yaw */
+	float xrref;
+	uint32_t xrtick;
 };
 
 typedef struct {
@@ -627,6 +637,15 @@ static void scroll_tile(Monitor *m);
 static int wsdragshows(Client *c);
 static void wsdragupdate(double d);
 static int wsdragframe(Monitor *m);
+static void wsdragtile(Monitor *m, unsigned int ws);
+static void xrcard(Monitor *m, struct wlr_box *b);
+static void xrcenter(Monitor *m);
+static int xrframe(Monitor *m);
+static void xrrecenter(const Arg *arg);
+static int xrshows(Client *c);
+static void xrtoggle(const Arg *arg);
+static int xrwants(Monitor *m);
+static void xrwake(void);
 static void swipefocus(int dir);
 static void overviewfocuscol(int dir);
 static void setcursor(struct wl_listener *listener, void *data);
@@ -728,6 +747,11 @@ static char fullscreen_apps[512] = "steam_app_* cs2 org.vinegarhq.Sober";
 static int idle_inhibit_fullscreen = 1;
 /* every new window gets a workspace of its own and is shown (handheld consoles) */
 static int handheld;
+/* XR glasses: auto finds a VITURE, off, or an output name; card size in
+ * percent of the view; diagonal field of view in degrees */
+static char xr_output[64] = "auto";
+static int xr_size = 80;
+static float xr_fov = 44.5f;
 static int overview_button_swallow;
 static double overview_swipe_dx, overview_swipe_dy;
 static int overview_swipe_active, overview_swipe_triggered;
@@ -1071,10 +1095,18 @@ borderwanted(Client *c)
 static void
 clientcropbox(Client *c, struct wlr_box *crop)
 {
+	struct wlr_box b = c->mon->m, card;
+
+	/* in the XR band every workspace is cut to its own card */
+	if (xrshows(c) && !c->isfullscreen) {
+		card = c->mon->w;
+		card.x += c->xroff;
+		wlr_box_intersection(&b, &card, &c->mon->m);
+	}
 	*crop = (struct wlr_box){
-		.x = c->mon->m.x - c->scene->node.x,
-		.y = c->mon->m.y - c->scene->node.y,
-		.width = c->mon->m.width, .height = c->mon->m.height,
+		.x = b.x - c->scene->node.x,
+		.y = b.y - c->scene->node.y,
+		.width = b.width, .height = b.height,
 	};
 }
 
@@ -1558,6 +1590,7 @@ void
 arrange(Monitor *m)
 {
 	Client *c, *fs = NULL;
+	int i, cinema;
 
 	if (!m->wlr_output->enabled || m->mirroring)
 		return;
@@ -1570,13 +1603,38 @@ arrange(Monitor *m)
 			fs = c;
 	}
 
+	/* XR: the neighbours within reach hang beside the current workspace;
+	 * a real fullscreen window stays in front of the eyes on its own */
+	cinema = m->xr && fs && fs->isfullscreen;
+	if (m->xrcinema && !cinema)
+		xrcenter(m);
+	m->xrcinema = cinema;
+	m->xrmask = 0;
+	if (m->xr && !cinema && !DRIFTLT(m)) {
+		int reach = (int)ceil((m->m.width + m->w.width) / 2.0
+				/ (m->w.width + m->m.width / 32) + 1.6);
+		for (i = MAX(0, (int)m->ws - reach);
+				i <= MIN(NUMWS - 1, (int)m->ws + reach); i++)
+			m->xrmask |= 1u << i;
+		wl_list_for_each(c, &clients, link)
+			if (c->mon == m && c->isfullscreen)
+				m->xrmask &= ~(1u << c->ws);
+	}
+
 	wl_list_for_each(c, &clients, link) {
 		if (c->mon == m) {
 			int vis = VISIBLEON(c, m) && (!fs || c == fs
 					|| (SCROLLLT(m) && fs->isfakefull));
-			int render = vis || (c->anim.workspace && c->anim.hide) || wsdragshows(c);
+			int band = xrshows(c) && c->ws != m->ws;
+			int render = vis || (c->anim.workspace && c->anim.hide)
+					|| wsdragshows(c) || band;
 			wlr_scene_node_set_enabled(&c->scene->node, render);
-			client_set_suspended(c, !vis);
+			client_set_suspended(c, !vis && !band);
+			if (c->xroff && !xrshows(c)) {
+				c->xroff = 0;
+				if (!c->anim.active)
+					clientplace(c, c->geom.x, c->geom.y);
+			}
 		}
 	}
 
@@ -1595,6 +1653,9 @@ arrange(Monitor *m)
 	} else {
 		bsp_tile(m->tree[m->ws], m->w);
 	}
+	for (i = 0; i < NUMWS; i++)
+		if (i != (int)m->ws && (m->xrmask >> i & 1))
+			wsdragtile(m, i);
 	motionnotify(0, NULL, 0, 0, 0, 0);
 	checkidleinhibitor(NULL);
 	ipcnotifyall();
@@ -1638,6 +1699,14 @@ arrangelayers(Monitor *m)
 	/* Arrange exclusive surfaces from top->bottom */
 	for (i = 3; i >= 0; i--)
 		arrangelayer(m, &m->layers[i], &usable_area, 1);
+
+	if (xrwants(m) != m->xr) {
+		m->xr = !m->xr;
+		xrcenter(m);
+		xrwake();
+	}
+	if (m->xr)
+		xrcard(m, &usable_area);
 
 	if (!wlr_box_equal(&usable_area, &m->w)) {
 		m->w = usable_area;
@@ -2010,6 +2079,248 @@ wsdragend(int cancelled, uint32_t time)
 	animkick(m);
 }
 
+/* XR glasses.  XRLinuxDriver publishes the head pose in SysV shared memory
+ * keyed on /tmp/shader_runtime_<name>; external mode keeps it off the mouse.
+ * The workspaces are cards in a band to the left and right, fixed in the
+ * room: turning the head pans over them and the one looked at takes focus.
+ * shortcut: yaw only, linear angle to pixel and no look-ahead; a curved wall
+ * or pitch would need a render pass of its own.
+ * shortcut: X11 menus open where the window would be unshifted. */
+static float *xrpose;           /* quat x y z w, [12] = sample time in ms */
+static unsigned char *xroffline; /* the driver's "disabled" flag */
+static struct wl_event_source *xrtimer;
+static float xryaw, xrstamp;
+static uint32_t xrstampat;
+static int xrlive;
+
+static void *
+xrshm(const char *name, size_t size)
+{
+	char path[64];
+	struct shmid_ds ds;
+	key_t key;
+	void *p;
+	int id;
+
+	snprintf(path, sizeof path, "/tmp/shader_runtime_%s", name);
+	if ((key = ftok(path, 0)) == -1 || (id = shmget(key, 0, 0)) == -1
+			|| shmctl(id, IPC_STAT, &ds) == -1 || ds.shm_segsz < size
+			|| (p = shmat(id, NULL, SHM_RDONLY)) == (void *)-1)
+		return NULL;
+	return p;
+}
+
+static void
+xrdetach(void)
+{
+	if (xrpose)
+		shmdt(xrpose);
+	if (xroffline)
+		shmdt(xroffline);
+	xrpose = NULL;
+	xroffline = NULL;
+}
+
+static int
+xrwants(Monitor *m)
+{
+	struct wlr_output *o = m->wlr_output;
+	const char *f[3] = {o->make, o->model, o->description}, *p;
+	int i;
+
+	if (m->mirroring)
+		return 0;
+	if (m->xrforce)
+		return m->xrforce > 0;
+	if (strcmp(xr_output, "auto"))
+		return !strcmp(xr_output, o->name);
+	for (i = 0; i < 3; i++)
+		for (p = f[i]; p && *p; p++)
+			if (!strncasecmp(p, "viture", 6))
+				return 1;
+	return 0;
+}
+
+static void
+xrcard(Monitor *m, struct wlr_box *b)
+{
+	int w = b->width * xr_size / 100, h = b->height * xr_size / 100;
+
+	b->x += (b->width - w) / 2;
+	b->y += (b->height - h) / 2;
+	b->width = w;
+	b->height = h;
+}
+
+static int
+xrshows(Client *c)
+{
+	return c->mon && (c->mon->xrmask >> c->ws & 1);
+}
+
+static void
+xrcenter(Monitor *m)
+{
+	m->xrref = xryaw;
+	m->xrbase = m->xrshown = m->xrlook = m->ws;
+}
+
+static int
+xrpoll(void *data)
+{
+	Monitor *m;
+	float q[4], n, yaw;
+	int any = 0, live = 0, moved;
+
+	wl_list_for_each(m, &mons, link)
+		any |= m->xr;
+	if (!any) {
+		xrdetach();
+		xrlive = 0;
+		return 0;
+	}
+	if (!xrpose && (xrpose = xrshm("pose_orientation", 16 * sizeof(float)))) {
+		/* live only once the driver is seen writing */
+		xrstamp = xrpose[12];
+		xrstampat = 0;
+	}
+	if (xrpose && !xroffline)
+		xroffline = xrshm("disabled", 1);
+	if (xrpose && xrpose[12] != xrstamp) {
+		xrstamp = xrpose[12];
+		xrstampat = now_ms();
+	}
+	if (xrpose && xroffline && !*xroffline && xrstampat
+			&& now_ms() - xrstampat < 1000) {
+		memcpy(q, xrpose, sizeof q);
+		n = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+		/* a torn read mid-write is not a unit quaternion */
+		if (isfinite(n) && fabsf(n - 1.0f) < 0.05f) {
+			live = 1;
+			yaw = atan2f(2 * (q[3] * q[2] + q[0] * q[1]),
+					1 - 2 * (q[1] * q[1] + q[2] * q[2])) * 180.0f / 3.14159265f;
+			moved = fabsf(remainderf(yaw - xryaw, 360.0f)) > 0.01f;
+			xryaw = yaw;
+		} else {
+			live = xrlive;
+			moved = 0;
+		}
+	} else {
+		/* the driver went away: let go so a restarted one is found */
+		if (xrpose && xrstampat)
+			xrdetach();
+		moved = 0;
+	}
+	wl_list_for_each(m, &mons, link) {
+		if (!m->xr)
+			continue;
+		if (live && !xrlive)
+			xrcenter(m);
+		if (moved || live != xrlive)
+			wlr_output_schedule_frame(m->wlr_output);
+	}
+	xrlive = live;
+	wl_event_source_timer_update(xrtimer, live ? 5 : xrpose ? 100 : 1000);
+	return 0;
+}
+
+static void
+xrwake(void)
+{
+	if (!xrtimer)
+		xrtimer = wl_event_loop_add_timer(event_loop, xrpoll, NULL);
+	wl_event_source_timer_update(xrtimer, 1);
+}
+
+static void
+xrview(Monitor *m, unsigned int ws)
+{
+	animstop(m);
+	m->ws = ws;
+	if (m == selmon && !overview_visible)
+		focusclient(focustop(m), 1);
+	arrange(m);
+}
+
+/* place the band for this frame; returns whether it is still sliding */
+static int
+xrframe(Monitor *m)
+{
+	Client *c;
+	uint32_t now = now_ms();
+	double pitch, hfov, ar, d, look, k;
+	int x, off, moved = 0;
+
+	if (!m->xrmask || overview_visible || locked)
+		return 0;
+	k = animations && m->xrtick ? 1.0 - exp(-MIN(34.0, now - m->xrtick) / 60.0) : 1.0;
+	m->xrtick = now;
+	if (!xrlive)
+		m->xrbase = m->xrlook = m->ws;
+	m->xrshown += (m->xrbase - m->xrshown) * k;
+	if (fabs(m->xrbase - m->xrshown) < 0.001)
+		m->xrshown = m->xrbase;
+
+	/* the glasses show the whole output across their horizontal fov */
+	pitch = m->w.width + m->m.width / 32;
+	ar = (double)m->m.width / MAX(1, m->m.height);
+	hfov = 2 * atan(tan(xr_fov * 3.14159265358979 / 360) * ar / sqrt(1 + ar * ar)) * 180 / 3.14159265358979;
+	d = xrlive ? remainder(xryaw - m->xrref, 360.0) * m->m.width / hfov / pitch : 0;
+
+	/* focus follows the head once it is past the middle of the next card */
+	look = m->xrbase - d;
+	if (xrlive && fabs(look - m->xrlook) > 0.6) {
+		int ws = MAX(0, MIN(NUMWS - 1, (int)lround(look)));
+		if (ws != m->xrlook) {
+			m->xrlook = ws;
+			if (ws != (int)m->ws)
+				xrview(m, ws);
+		}
+	}
+	if (!m->xrmask)
+		return 0;
+
+	wl_list_for_each(c, &clients, link) {
+		if (!xrshows(c) || c->isfullscreen || client_is_unmanaged(c)
+				|| !c->scene->node.enabled)
+			continue;
+		off = (int)lround(((int)c->ws - (m->xrshown - d)) * pitch);
+		/* an animation placed it unshifted this frame already */
+		x = (c->anim.active ? c->scene->node.x : c->geom.x) + off;
+		if (x != c->scene->node.x || off != c->xroff) {
+			c->xroff = off;
+			clientplace(c, x, c->scene->node.y);
+			moved = 1;
+		}
+	}
+	if (moved)
+		motionnotify(0, NULL, 0, 0, 0, 0);
+	return m->xrshown != m->xrbase;
+}
+
+void
+xrrecenter(const Arg *arg)
+{
+	Monitor *m;
+
+	wl_list_for_each(m, &mons, link) {
+		if (!m->xr)
+			continue;
+		xrcenter(m);
+		wlr_output_schedule_frame(m->wlr_output);
+	}
+}
+
+void
+xrtoggle(const Arg *arg)
+{
+	if (!selmon)
+		return;
+	selmon->xrforce = selmon->xr ? -1 : 1;
+	arrangelayers(selmon);
+	arrange(selmon);
+}
+
 void
 gesturebegin(uint32_t fingers)
 {
@@ -2053,7 +2364,7 @@ gestureupdate(uint32_t fingers, double dx, double dy)
 		return;
 	}
 	if (!wsdrag.refused && !overview_swipe_triggered && !overview_visible
-			&& !DRIFTLT(selmon) && swipe_distance > 0
+			&& !DRIFTLT(selmon) && !selmon->xr && swipe_distance > 0
 			&& hypot(overview_swipe_dx, overview_swipe_dy) >= 8.0) {
 		int vertical = SCROLLLT(selmon);
 		double along = vertical ? overview_swipe_dy : overview_swipe_dx;
@@ -5398,6 +5709,12 @@ focusclient(Client *c, int lift)
 			wlr_xdg_popup_destroy(popup);
 	}
 
+	/* a click on a card beside makes its workspace the current one */
+	if (c && c->mon && xrshows(c) && c->ws != c->mon->ws) {
+		c->mon->ws = c->ws;
+		arrange(c->mon);
+	}
+
 	/* Put the new client atop the focus stack and select its monitor */
 	if (c && !client_is_unmanaged(c)) {
 		wl_list_remove(&c->flink);
@@ -7430,7 +7747,7 @@ motionnotify(uint32_t time, struct wlr_input_device *device, double dx, double d
 			&& toplevel_from_wlr_surface(seat->pointer_state.focused_surface, &w, &l) >= 0) {
 		c = w;
 		surface = seat->pointer_state.focused_surface;
-		sx = cursor->x - (l ? l->scene->node.x : w->geom.x);
+		sx = cursor->x - (l ? l->scene->node.x : w->geom.x + w->xroff);
 		sy = cursor->y - (l ? l->scene->node.y : w->geom.y);
 	}
 
@@ -7730,6 +8047,7 @@ pointerfocus(Client *c, struct wlr_surface *surface, double sx, double sy,
 	 * nothing holds the keyboard at all, moving the mouse gives it to the
 	 * window under it.  Focus set from the keyboard is left alone. */
 	if (sloppyfocus && time && c && !client_is_unmanaged(c)
+			&& (!xrshows(c) || c->ws == c->mon->ws)
 			&& (surface != seat->pointer_state.focused_surface
 				|| (!exclusive_focus && !seat->drag
 					&& !seat->keyboard_state.focused_surface)))
@@ -7933,6 +8251,8 @@ rendermon(struct wl_listener *listener, void *data)
 			overview_dirty = 0;
 		}
 	}
+	if (!skipframe)
+		animpending |= xrframe(m);
 	overviewfinish();
 
 	if (skipframe)
@@ -8783,6 +9103,8 @@ cfgaction(const char *act, void (**func)(const Arg *), Arg *arg)
 		{ "macro:stop_all",            macrostopaction,      {0} },
 		{ "wm:quit",                  quit,                 {0} },
 		{ "wm:reload",                reloadconfig,         {0} },
+		{ "wm:xr",                    xrtoggle,             {0} },
+		{ "wm:xr_recenter",           xrrecenter,           {0} },
 		{ "wm:restart",               reloadconfig,         {0} },
 		{ "wm:overview",              overviewtoggle,       {0} },
 		{ "wm:toggle_opacity",        toggleopacity,        {0} },
@@ -9258,6 +9580,12 @@ readconfig(void)
 			idle_inhibit_fullscreen = !strcmp(v, "true") || !strcmp(v, "1");
 		} else if (!strcmp(k, "handheld")) {
 			handheld = !strcmp(v, "true") || !strcmp(v, "1");
+		} else if (!strcmp(k, "xr_output")) {
+			snprintf(xr_output, sizeof xr_output, "%s", v);
+		} else if (!strcmp(k, "xr_size")) {
+			xr_size = MAX(30, MIN(100, atoi(v)));
+		} else if (!strcmp(k, "xr_fov")) {
+			xr_fov = MAX(10.0f, MIN(120.0f, strtof(v, NULL)));
 		} else if (!strcmp(k, "fullscreen_apps")) {
 			snprintf(fullscreen_apps, sizeof fullscreen_apps, "%s", v);
 		} else if (!strcmp(k, "warp_pointer")) {
@@ -9866,7 +10194,8 @@ viewws(const Arg *arg)
 	forward = (arg->ui + NUMWS - oldws) % NUMWS;
 	backward = (oldws + NUMWS - arg->ui) % NUMWS;
 	dir = forward <= backward ? 1 : -1;
-	animate = animations && animation_duration > 0 && !overview_visible;
+	animate = animations && animation_duration > 0 && !overview_visible
+			&& !selmon->xr;
 	/* always settle whatever was still moving: an animation left running
 	 * across a switch finishes against the new workspace and takes windows
 	 * that belong to it off screen */
@@ -9893,6 +10222,11 @@ viewws(const Arg *arg)
 			c->anim.t = 0.0f;
 			started = 1;
 		}
+	}
+	/* on the glasses the band slides the new workspace in front */
+	if (selmon->xr) {
+		selmon->xrbase += (int)arg->ui - selmon->xrlook;
+		selmon->xrlook = arg->ui;
 	}
 	selmon->ws = arg->ui;
 	if (!overview_visible)

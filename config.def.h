@@ -184,6 +184,8 @@ static const Key keys[] = {
 	{ MODKEY,                    XKB_KEY_period,     expelwin,       {0} },
 	{ MODKEY,                    XKB_KEY_b,          toggledecor,    {0} },
 	{ MODKEY,                    XKB_KEY_o,          toggleopacity,  {0} },
+	{ MODKEY,                    XKB_KEY_x,          xrrecenter,     {0} },
+	{ MODKEY|WLR_MODIFIER_SHIFT, XKB_KEY_X,          xrtoggle,       {0} },
 	{ MODKEY,                    XKB_KEY_Left,       focusdir,       {.i = DirLeft} },
 	{ MODKEY,                    XKB_KEY_Right,      focusdir,       {.i = DirRight} },
 	{ MODKEY,                    XKB_KEY_Up,         focusdir,       {.i = DirUp} },
