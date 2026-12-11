@@ -67,7 +67,7 @@ int main(int argc, char *argv[])
 	wl_registry_add_listener(reg, &reg_lis, NULL);
 	wl_display_roundtrip(dpy);
 	if (!shm || !output || !mgr) { fprintf(stderr, "missing globals\n"); return 1; }
-	frame = zwlr_screencopy_manager_v1_capture_output(mgr, 0, output);
+	frame = zwlr_screencopy_manager_v1_capture_output(mgr, getenv("WSHOT_CURSOR") != NULL, output);
 	zwlr_screencopy_frame_v1_add_listener(frame, &flis, NULL);
 	while (!done && !failed && wl_display_dispatch(dpy) != -1);
 	if (failed) { fprintf(stderr, "capture failed\n"); return 1; }

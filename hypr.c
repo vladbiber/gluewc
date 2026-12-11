@@ -1102,6 +1102,8 @@ classic:
 		} else if (!strcmp(d, "switchxkblayout")) {
 			const char *sp = strrchr(rest, ' ');
 			hyprsetlayout(sp ? sp + 1 : rest);
+		} else if (!strcmp(d, "hidecursor")) {
+			hidecursor();
 		} else {
 			return "invalid dispatcher";
 		}

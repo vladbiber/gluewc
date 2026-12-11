@@ -630,6 +630,8 @@ static int wsdragframe(Monitor *m);
 static void swipefocus(int dir);
 static void overviewfocuscol(int dir);
 static void setcursor(struct wl_listener *listener, void *data);
+static void showcursor(void);
+static void hidecursor(void);
 static void setcursorshape(struct wl_listener *listener, void *data);
 static void setfloating(Client *c, int floating);
 static void setfullscreen(Client *c, int fullscreen);
@@ -801,6 +803,8 @@ static struct wlr_seat *seat;
 static KeyboardGroup *kb_group;
 static KeyboardGroup *super_group;
 static unsigned int cursor_mode;
+/* a pad drives the shell: no pointer until the mouse moves (hypr dispatch hidecursor) */
+static int cursor_hidden;
 static Client *grabc;
 static int grabcx, grabcy; /* client-relative */
 static double grab_startx; /* cursor x at the start of a resize or canvas pan */
@@ -1679,6 +1683,7 @@ axisnotify(struct wl_listener *listener, void *data)
 	int dir;
 
 	wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
+	showcursor();
 	delta = event->delta != 0.0 ? event->delta : event->delta_discrete;
 	dir = delta > 0.0 ? 1 : delta < 0.0 ? -1 : 0;
 	if (!locked && !overview_visible && dir
@@ -3771,6 +3776,7 @@ buttonpress(struct wl_listener *listener, void *data)
 	const Button *b;
 
 	wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
+	showcursor();
 	/* clicking while Super is held is not a bare Super tap */
 	if (super_group && super_group->super_down
 			&& event->state == WL_POINTER_BUTTON_STATE_PRESSED)
@@ -7301,9 +7307,10 @@ mapnotify(struct wl_listener *listener, void *data)
 
 	/* Wayland windows carry no position and an X11 one often asks for the
 	 * corner: a floating window opening there sits over the bar. Dialogs
-	 * go to the centre of their parent, the rest to the window area. */
+	 * go to the centre of their parent, the rest to the window area; on a
+	 * handheld every top window is centred, wherever X11 asked for it. */
 	if (c->isfloating && c->mon && !c->isfullscreen
-			&& ((p && !client_is_x11(c))
+			&& ((p && !client_is_x11(c)) || (handheld && !p)
 				|| (c->geom.x - c->mon->m.x < 48 && c->geom.y - c->mon->m.y < 48))) {
 		struct wlr_box area = c->mon->w;
 		if (p && p->mon == c->mon)
@@ -7412,6 +7419,8 @@ motionnotify(uint32_t time, struct wlr_input_device *device, double dx, double d
 	struct wlr_surface *surface = NULL;
 	struct wlr_pointer_constraint_v1 *constraint;
 
+	if (device)
+		showcursor();
 	/* Find the client under the pointer and send the event along. */
 	xytonode(cursor->x, cursor->y, &surface, &c, NULL, &sx, &sy);
 
@@ -7520,7 +7529,7 @@ motionnotify(uint32_t time, struct wlr_input_device *device, double dx, double d
 	/* If there's no client surface under the cursor, set the cursor image to a
 	 * default. This is what makes the cursor image appear when you move it
 	 * off of a client or over its border. */
-	if (!surface && !seat->drag)
+	if (!surface && !seat->drag && !cursor_hidden)
 		wlr_cursor_set_xcursor(cursor, cursor_mgr, "default");
 
 	pointerfocus(c, surface, sx, sy, time);
@@ -8148,7 +8157,7 @@ setcursor(struct wl_listener *listener, void *data)
 	/* If we're "grabbing" the cursor, don't use the client's image, we will
 	 * restore it after "grabbing" sending a leave event, followed by a enter
 	 * event, which will result in the client requesting set the cursor surface */
-	if (cursor_mode != CurNormal && cursor_mode != CurPressed)
+	if ((cursor_mode != CurNormal && cursor_mode != CurPressed) || cursor_hidden)
 		return;
 	/* This can be sent by any client, so we check to make sure this one
 	 * actually has pointer focus first. If so, we can tell the cursor to
@@ -8161,10 +8170,29 @@ setcursor(struct wl_listener *listener, void *data)
 }
 
 void
+hidecursor(void)
+{
+	cursor_hidden = 1;
+	wlr_cursor_unset_image(cursor);
+}
+
+void
+showcursor(void)
+{
+	if (!cursor_hidden)
+		return;
+	cursor_hidden = 0;
+	wlr_cursor_set_xcursor(cursor, cursor_mgr, "default");
+	/* re-enter the surface under the pointer so its client sets its own image again */
+	wlr_seat_pointer_clear_focus(seat);
+	motionnotify(0, NULL, 0, 0, 0, 0);
+}
+
+void
 setcursorshape(struct wl_listener *listener, void *data)
 {
 	struct wlr_cursor_shape_manager_v1_request_set_shape_event *event = data;
-	if (cursor_mode != CurNormal && cursor_mode != CurPressed)
+	if ((cursor_mode != CurNormal && cursor_mode != CurPressed) || cursor_hidden)
 		return;
 	/* This can be sent by any client, so we check to make sure this one
 	 * actually has pointer focus first. If so, we can tell the cursor to
