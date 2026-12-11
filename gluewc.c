@@ -1499,7 +1499,7 @@ fullscreenapp(Client *c)
 	return 0;
 }
 
-/* the shown workspace when no tiled window holds it, else the next empty one */
+/* the shown workspace when no window holds it, else the next empty one */
 static int
 freews(Monitor *m)
 {
@@ -1511,7 +1511,7 @@ freews(Monitor *m)
 		ws = (m->ws + i) % NUMWS;
 		used = 0;
 		wl_list_for_each(w, &clients, link)
-			if (w->mon == m && w->ws == ws && !w->isfloating && !client_is_unmanaged(w))
+			if (w->mon == m && w->ws == ws && !client_is_unmanaged(w))
 				used = 1;
 		if (!used)
 			return (int)ws;
@@ -1546,7 +1546,8 @@ applyrules(Client *c)
 	}
 
 	c->isfloating |= client_is_float_type(c);
-	if (handheld && ws < 0 && !c->isfloating && mon)
+	/* floating too: a fixed-size game left on Steam's workspace hid behind it */
+	if (handheld && ws < 0 && mon)
 		ws = freews(mon);
 	setmon(c, mon, ws);
 	if (handheld && mon == selmon && ws >= 0 && (unsigned int)ws != mon->ws)

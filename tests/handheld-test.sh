@@ -13,12 +13,12 @@ cc -w -I"$W" -o "$W/win" "$SRC/tests/touchlog.c" "$W/touchlog-xdg-protocol.c" -l
 fails=0
 ok() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1 ($ST)"; fails=$((fails+1)); fi; }
 
-run() { # CONFIG
+run() { # CONFIG [STARTUP]
 	mkdir -p "$W/cfg/gluewc" "$W/state"
 	printf 'remember_layout = false\nanimations = false\n%s\n' "$1" > "$W/cfg/gluewc/config.conf"
 	before=$(ls "$XDG_RUNTIME_DIR" | grep '^wayland-[0-9]*$' | sort)
 	XDG_CONFIG_HOME="$W/cfg" XDG_STATE_HOME="$W/state" WLR_BACKENDS=headless WLR_RENDERER=pixman \
-		WLR_LIBINPUT_NO_DEVICES=1 WAYLAND_DISPLAY= DISPLAY= "$SRC/gluewc" -d >"$W/gw.log" 2>&1 &
+		WLR_LIBINPUT_NO_DEVICES=1 WAYLAND_DISPLAY= DISPLAY= "$SRC/gluewc" -d ${2:+-s "$2"} >"$W/gw.log" 2>&1 &
 	PID=$!
 	SOCK=
 	for i in $(seq 100); do
@@ -40,6 +40,14 @@ win; ok "third window opens on workspace 3"  'echo "$ST" | grep -q " 2 1,1,1,0,0
 WAYLAND_DISPLAY=$SOCK "$SRC/gluewc-msg" workspace 2 >/dev/null 2>&1; sleep 0.3
 win; ok "next one fills the first gap after the shown workspace" 'echo "$ST" | grep -q " 3 1,1,1,1,0,0,0,0,0 "'
 kill -0 $PID 2>/dev/null; ok "compositor alive" '[ $? -eq 0 ]'
+stop
+
+# a fixed-size X11 game (min = max, so floating) still gets its own workspace, not the shown one;
+# started by gluewc so it sees Xwayland's DISPLAY
+run "handheld = true
+fullscreen_apps = steam_app_*" "$W/win & sleep 0.8; GDK_BACKEND=x11 exec python3 -I $SRC/tests/fixedgame.py steam_app_42"
+sleep 4; ST=$(st)
+ok "fixed-size X11 game opens alone on workspace 2" 'echo "$ST" | grep -q " 1 1,1,0,0,0,0,0,0,0 "'
 stop
 
 run "handheld = false"
