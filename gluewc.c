@@ -7,6 +7,7 @@
 #include <limits.h>
 #include <libinput.h>
 #include <linux/input-event-codes.h>
+#include <glob.h>
 #include <math.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -59,6 +60,7 @@
 #include <wlr/types/wlr_session_lock_v1.h>
 #include <wlr/types/wlr_single_pixel_buffer_v1.h>
 #include <wlr/types/wlr_subcompositor.h>
+#include <wlr/types/wlr_switch.h>
 #include <wlr/types/wlr_touch.h>
 #include <wlr/types/wlr_viewporter.h>
 #include <wlr/types/wlr_virtual_keyboard_v1.h>
@@ -590,6 +592,7 @@ static void touchframe(struct wl_listener *listener, void *data);
 static void touchmap(void);
 static void touchmotion(struct wl_listener *listener, void *data);
 static void createtouch(struct wlr_touch *touch);
+static void createswitch(struct wlr_switch *sw);
 static void touchup(struct wl_listener *listener, void *data);
 static void swipeupdatenotify(struct wl_listener *listener, void *data);
 static void pointerfocus(Client *c, struct wlr_surface *surface,
@@ -3911,6 +3914,89 @@ cleanup(void)
 	wlr_scene_node_destroy(&scene->tree.node);
 }
 
+/* --- lid: a shut laptop hands the picture to the external screen --- */
+static int lidclosed;
+
+static int
+internalpanel(struct wlr_output *o)
+{
+	return !strncmp(o->name, "eDP", 3) || !strncmp(o->name, "LVDS", 4)
+			|| !strncmp(o->name, "DSI", 3);
+}
+
+/* with the lid shut the built-in panel stays dark while another screen carries on */
+static int
+lidhides(Monitor *m)
+{
+	Monitor *o;
+
+	if (!lidclosed || !internalpanel(m->wlr_output))
+		return 0;
+	wl_list_for_each(o, &mons, link)
+		if (!internalpanel(o->wlr_output) && (o->wlr_output->enabled || o->asleep))
+			return 1;
+	return 0;
+}
+
+/* libinput reports the lid only once it moves, so read where it starts */
+static int
+lidshut(void)
+{
+	glob_t g;
+	char buf[64] = "";
+	FILE *f;
+
+	if (glob("/proc/acpi/button/lid/*/state", 0, NULL, &g))
+		return 0;
+	if ((f = fopen(g.gl_pathv[0], "r"))) {
+		if (!fgets(buf, sizeof buf, f))
+			buf[0] = '\0';
+		fclose(f);
+	}
+	globfree(&g);
+	return strstr(buf, "closed") != NULL;
+}
+
+static void
+lidrecheck(void *data)
+{
+	applyoutputcfgs();
+}
+
+typedef struct {
+	struct wl_listener toggle, destroy;
+} LidSwitch;
+
+static void
+lidtoggle(struct wl_listener *listener, void *data)
+{
+	struct wlr_switch_toggle_event *e = data;
+
+	if (e->switch_type != WLR_SWITCH_TYPE_LID)
+		return;
+	lidclosed = e->switch_state == WLR_SWITCH_STATE_ON;
+	applyoutputcfgs();
+}
+
+static void
+switchdestroy(struct wl_listener *listener, void *data)
+{
+	LidSwitch *s = wl_container_of(listener, s, destroy);
+
+	wl_list_remove(&s->toggle.link);
+	wl_list_remove(&s->destroy.link);
+	free(s);
+}
+
+void
+createswitch(struct wlr_switch *sw)
+{
+	LidSwitch *s = ecalloc(1, sizeof(*s));
+
+	LISTEN(&sw->events.toggle, &s->toggle, lidtoggle);
+	LISTEN(&sw->base.events.destroy, &s->destroy, switchdestroy);
+}
+
 void
 cleanupmon(struct wl_listener *listener, void *data)
 {
@@ -3960,6 +4046,9 @@ cleanupmon(struct wl_listener *listener, void *data)
 	wlr_scene_node_destroy(&m->fullscreen_bg->node);
 	free(m);
 	saveoutputstate();
+	/* the external screen left: wake the panel, but not from inside teardown */
+	if (lidclosed)
+		wl_event_loop_add_idle(event_loop, lidrecheck, NULL);
 }
 
 void
@@ -4728,6 +4817,10 @@ applyoutputcfg(Monitor *m)
 
 	outcfgmerged(o->name, &c);
 	snprintf(m->mirror_of, sizeof m->mirror_of, "%s", c.mirror);
+	if (lidhides(m)) {
+		c.enabled = 0;
+		m->asleep = 0;
+	}
 
 	wlr_output_state_init(&st);
 	/* a screen put to sleep by power management is off, not disabled */
@@ -4925,6 +5018,9 @@ createmon(struct wl_listener *listener, void *data)
 	applyoutputcfg(m);
 	if (!wlr_output_layout_get(output_layout, wlr_output))
 		updatemons(NULL, NULL);
+	/* a screen plugged in with the lid shut takes over from the panel */
+	if (lidclosed)
+		applyoutputcfgs();
 }
 
 void
@@ -5575,6 +5671,9 @@ inputdevice(struct wl_listener *listener, void *data)
 		break;
 	case WLR_INPUT_DEVICE_TOUCH:
 		createtouch(wlr_touch_from_input_device(device));
+		break;
+	case WLR_INPUT_DEVICE_SWITCH:
+		createswitch(wlr_switch_from_input_device(device));
 		break;
 	default:
 		/* TODO handle other input device types */
@@ -9219,6 +9318,7 @@ setup(void)
 	 * clients from the Unix socket, manging Wayland globals, and so on. */
 	dpy = wl_display_create();
 	event_loop = wl_display_get_event_loop(dpy);
+	lidclosed = lidshut();
 	/* the first readconfig() ran before there was an event loop to watch on */
 	cfgwatch();
 	overview_watchdog = wl_event_loop_add_timer(event_loop, overviewwatchdog, NULL);

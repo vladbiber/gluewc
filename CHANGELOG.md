@@ -5,6 +5,9 @@
 ### Added
 
 - `GLUEWC_CONFIG` picks the config file, for sessions that keep their own.
+- Closing a laptop's lid while another screen is on turns the built-in panel
+  off and moves its windows to the other screen; opening it turns the panel
+  back on. Unplugging the last other screen with the lid shut does the same.
 - `handheld = true`: every new window opens on a workspace of its own, the
   first empty one, and that workspace is shown. Dialogs stay over their parent.
 - Touchscreens: touches go to the window under the finger, while the overview
