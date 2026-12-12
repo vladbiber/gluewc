@@ -7391,6 +7391,9 @@ keypress(struct wl_listener *listener, void *data)
 	super = event->keycode == KEY_LEFTMETA || event->keycode == KEY_RIGHTMETA;
 
 	wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
+	/* glue-pad reads the remote's Home key as the Home button */
+	if (handheld && !locked && event->keycode == KEY_HOMEPAGE)
+		return;
 	if (!locked && event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
 		if (super) {
 			group->super_down = group->super_alone = 1;
@@ -7401,7 +7404,7 @@ keypress(struct wl_listener *listener, void *data)
 		}
 	} else if (!locked && event->state == WL_KEYBOARD_KEY_STATE_RELEASED
 			&& super && group->super_down) {
-		if (group->super_alone)
+		if (group->super_alone && !handheld)
 			overviewtoggle(NULL);
 		group->super_down = group->super_alone = 0;
 		if (super_group == group)
@@ -9583,6 +9586,13 @@ readconfig(void)
 			idle_inhibit_fullscreen = !strcmp(v, "true") || !strcmp(v, "1");
 		} else if (!strcmp(k, "handheld")) {
 			handheld = !strcmp(v, "true") || !strcmp(v, "1");
+			/* Super is the Home button there: drop the built-in desktop
+			 * binds on it, the config's own binds come after this line */
+			for (i = 0; handheld && i < nrunkeys;)
+				if (runkeys[i].mod & MODKEY)
+					runkeys[i] = runkeys[--nrunkeys];
+				else
+					i++;
 		} else if (!strcmp(k, "xr_output")) {
 			snprintf(xr_output, sizeof xr_output, "%s", v);
 		} else if (!strcmp(k, "xr_size")) {

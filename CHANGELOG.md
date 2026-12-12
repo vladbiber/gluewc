@@ -10,6 +10,9 @@
   back on. Unplugging the last other screen with the lid shut does the same.
 - `handheld = true`: every new window opens on a workspace of its own, the
   first empty one, and that workspace is shown. Dialogs stay over their parent.
+  Super belongs to the console's Home button there: the built-in Super binds
+  and the Super tap that opens the overview are off (binds the config adds
+  after the `handheld` line stay), and the remote's Home key never reaches apps.
 - Touchscreens: touches go to the window under the finger, while the overview
   and windows without touch support get a left mouse button from the first
   finger. Four fingers leave the application and act like a four-finger

@@ -51,7 +51,7 @@ The same report appears at login when the config was already broken.
 | `animation_duration` | milliseconds | retile and workspace animation duration |
 | `warp_pointer` | boolean | move the pointer to keyboard-focused windows |
 | `start_in_overview` | boolean | open the session on the overview (default false) |
-| `handheld` | boolean | every new window opens alone on the first empty workspace, which is shown (default false) |
+| `handheld` | boolean | every new window opens alone on the first empty workspace, which is shown; the built-in Super binds and the Super tap are dropped, binds after this line stay (default false) |
 
 ### Opening and closing windows
 
