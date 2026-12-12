@@ -8493,6 +8493,9 @@ setcursor(struct wl_listener *listener, void *data)
 void
 hidecursor(void)
 {
+	/* the pad sends this on every move; a cursor commit per press is wasted */
+	if (cursor_hidden)
+		return;
 	cursor_hidden = 1;
 	wlr_cursor_unset_image(cursor);
 }

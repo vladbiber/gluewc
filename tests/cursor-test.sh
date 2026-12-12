@@ -36,6 +36,9 @@ sleep 0.3; shot hidden
 ok "hidecursor takes it off"           'cmp -s "$W/none.ppm" "$W/hidden.ppm"'
 move 0.4 0.4; shot back
 ok "moving the mouse brings it back"   '! cmp -s "$W/none.ppm" "$W/back.ppm"'
+hypr "dispatch hidecursor" >/dev/null; hypr "dispatch hidecursor" >/dev/null; sleep 0.3; shot twice
+move 0.6 0.6; shot back2
+ok "hidden twice: still off, a move still brings it back" 'cmp -s "$W/none.ppm" "$W/twice.ppm" && ! cmp -s "$W/none.ppm" "$W/back2.ppm"'
 
 [ $fails = 0 ] && echo "all passed"
 exit $fails
