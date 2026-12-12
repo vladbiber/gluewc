@@ -1066,6 +1066,9 @@ classic:
 		} else if (!strcmp(d, "closewindow")) {
 			if ((c = hyprselect(rest)))
 				client_send_close(c);
+		} else if (!strcmp(d, "killwindow")) {
+			if ((c = hyprselect(rest)) && macpid(c) > 1)
+				kill(macpid(c), SIGKILL);
 		} else if (!strcmp(d, "focuswindow")) {
 			if (!(c = hyprselect(rest)))
 				return "no such window";

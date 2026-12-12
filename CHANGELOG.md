@@ -5,6 +5,8 @@
 ### Added
 
 - `GLUEWC_CONFIG` picks the config file, for sessions that keep their own.
+- Hyprland IPC `killwindow <selector>`: kills the window's process, for apps
+  that ignore a close request.
 - Closing a laptop's lid while another screen is on turns the built-in panel
   off and moves its windows to the other screen; opening it turns the panel
   back on. Unplugging the last other screen with the lid shut does the same.
