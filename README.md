@@ -267,6 +267,16 @@ gluewc-msg layout scroll
 gluewc-msg -o eDP-1 power off            # switch the panel off (on brings it back)
 ```
 
+`gluewc-dim` dims one output in software (its gamma table) below what its own
+brightness control allows, useful on XR glasses. It keeps running while
+active; a new call replaces the previous one:
+
+```sh
+gluewc-dim DP-1 0.4                      # 40%
+gluewc-dim DP-1 down                     # one step darker (up: brighter)
+gluewc-dim DP-1 1                        # back to normal
+```
+
 ### glueqs
 
 [glueqs](https://github.com/vladbiber/glueqs) is a Quickshell desktop shell

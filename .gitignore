@@ -16,4 +16,5 @@ tests/wlpower
 tests/wlpower.c
 tests/wlr-output-power-management-unstable-v1.xml
 gluewc-msg
+gluewc-dim
 gluewc-hyprctl

@@ -19,7 +19,7 @@ LDLIBS    = `$(PKG_CONFIG) --libs $(PKGS)` $(SCENEFX_LIBS) $(WLR_LIBS) -lm $(LIB
 MSGCFLAGS = `$(PKG_CONFIG) --cflags wayland-client` -I. $(GLUEWCDEVCFLAGS) $(CFLAGS)
 MSGLIBS   = `$(PKG_CONFIG) --libs wayland-client` $(LIBS)
 
-all: gluewc gluewc-msg gluewc-hyprctl
+all: gluewc gluewc-msg gluewc-hyprctl gluewc-dim
 
 check: gluewc
 	sh -n install.sh gluewc-session gluewc-backlight tests/drm-test.sh
@@ -35,6 +35,12 @@ gluewc-msg: gluewc-msg.o dwl-ipc-unstable-v2-protocol.o wlr-output-power-managem
 gluewc-msg.o: gluewc-msg.c dwl-ipc-unstable-v2-client-protocol.h \
 	wlr-output-power-management-unstable-v1-client-protocol.h
 	$(CC) $(CPPFLAGS) $(MSGCFLAGS) -o $@ -c gluewc-msg.c
+gluewc-dim: gluewc-dim.o wlr-gamma-control-unstable-v1-protocol.o
+	$(CC) gluewc-dim.o wlr-gamma-control-unstable-v1-protocol.o $(MSGCFLAGS) $(LDFLAGS) $(MSGLIBS) -o $@
+gluewc-dim.o: gluewc-dim.c wlr-gamma-control-unstable-v1-client-protocol.h
+	$(CC) $(CPPFLAGS) $(MSGCFLAGS) -o $@ -c gluewc-dim.c
+wlr-gamma-control-unstable-v1-protocol.o: wlr-gamma-control-unstable-v1-protocol.c
+	$(CC) $(CPPFLAGS) $(MSGCFLAGS) -o $@ -c wlr-gamma-control-unstable-v1-protocol.c
 gluewc.o: gluewc.c client.h config.h config.mk hypr.c hyprexport.c cursor-shape-v1-protocol.h \
 	dwl-ipc-unstable-v2-protocol.h hyprland-toplevel-export-v1-protocol.h \
 	hyprland-toplevel-mapping-v1-protocol.h \
@@ -73,6 +79,12 @@ wlr-output-power-management-unstable-v1-protocol.c:
 wlr-output-power-management-unstable-v1-client-protocol.h:
 	$(WAYLAND_SCANNER) client-header \
 		protocols/wlr-output-power-management-unstable-v1.xml $@
+wlr-gamma-control-unstable-v1-protocol.c:
+	$(WAYLAND_SCANNER) private-code \
+		protocols/wlr-gamma-control-unstable-v1.xml $@
+wlr-gamma-control-unstable-v1-client-protocol.h:
+	$(WAYLAND_SCANNER) client-header \
+		protocols/wlr-gamma-control-unstable-v1.xml $@
 xdg-shell-protocol.h:
 	$(WAYLAND_SCANNER) server-header \
 		$(WAYLAND_PROTOCOLS)/stable/xdg-shell/xdg-shell.xml $@
@@ -102,25 +114,27 @@ ext-foreign-toplevel-list-v1-protocol.c:
 config.h:
 	cp config.def.h $@
 clean:
-	rm -f gluewc gluewc-msg gluewc-hyprctl *.o *-protocol.h *-protocol.c
+	rm -f gluewc gluewc-msg gluewc-hyprctl gluewc-dim *.o *-protocol.h *-protocol.c
 
 dist: clean
 	mkdir -p gluewc-$(VERSION)
 	cp -R .github docs LICENSE* Makefile CHANGELOG.md CONTRIBUTING.md \
 		README.md SECURITY.md install.sh flake.nix client.h config.def.h \
-		config.def.conf config.mk protocols gluewc.1 gluewc.c gluewc-msg.c \
+		config.def.conf config.mk protocols gluewc.1 gluewc.c gluewc-msg.c gluewc-dim.c \
 		hypr.c hyprexport.c gluewc-hyprctl.c \
 		util.c util.h gluewc.desktop gluewc-session gluewc-backlight gluewc-$(VERSION)
 	tar -caf gluewc-$(VERSION).tar.gz gluewc-$(VERSION)
 	rm -rf gluewc-$(VERSION)
 
-install: gluewc gluewc-msg gluewc-hyprctl
+install: gluewc gluewc-msg gluewc-hyprctl gluewc-dim
 	mkdir -p $(DESTDIR)$(PREFIX)/bin
 	rm -f $(DESTDIR)$(PREFIX)/bin/gluewc $(DESTDIR)$(PREFIX)/bin/gluewc-msg
 	cp -f gluewc $(DESTDIR)$(PREFIX)/bin
 	chmod 755 $(DESTDIR)$(PREFIX)/bin/gluewc
 	cp -f gluewc-msg $(DESTDIR)$(PREFIX)/bin
 	chmod 755 $(DESTDIR)$(PREFIX)/bin/gluewc-msg
+	cp -f gluewc-dim $(DESTDIR)$(PREFIX)/bin
+	chmod 755 $(DESTDIR)$(PREFIX)/bin/gluewc-dim
 	mkdir -p $(DESTDIR)$(PREFIX)/lib/gluewc/bin
 	cp -f gluewc-hyprctl $(DESTDIR)$(PREFIX)/lib/gluewc/bin/hyprctl
 	chmod 755 $(DESTDIR)$(PREFIX)/lib/gluewc/bin/hyprctl
@@ -145,6 +159,7 @@ install: gluewc gluewc-msg gluewc-hyprctl
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/gluewc $(DESTDIR)$(PREFIX)/bin/gluewc-session \
 		$(DESTDIR)$(PREFIX)/bin/gluewc-msg $(DESTDIR)$(PREFIX)/bin/gluewc-hyprctl \
+		$(DESTDIR)$(PREFIX)/bin/gluewc-dim \
 		$(DESTDIR)$(MANDIR)/man1/gluewc.1 \
 		$(DESTDIR)$(DATADIR)/gluewc/config.def.conf \
 		$(DESTDIR)$(SESSIONDIR)/gluewc.desktop
