@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="ro"><head><meta charset="utf-8"><title>Test ochelari</title>
+<style>
+html,body{margin:0;height:100%;background:#000;color:#fff;font-family:sans-serif;overflow:hidden}
+.s{display:none;position:fixed;inset:0}.s.on{display:block}
+.c{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);text-align:center;width:1400px}
+h1{font-size:32px;margin:0 0 12px}p{font-size:20px;color:#ccc;margin:6px 0}
+.k{position:absolute;font-size:12px;padding:6px}
+.row{display:flex;gap:30px;justify-content:center;align-items:center;margin-top:24px}
+.pt{width:120px;height:120px}
+.chk{background:repeating-conic-gradient(#fff 0 25%,#000 0 50%) 0 0/2px 2px}
+.hl{background:repeating-linear-gradient(#fff 0 1px,#000 1px 2px)}
+.vl{background:repeating-linear-gradient(90deg,#fff 0 1px,#000 1px 2px)}
+#frame{position:absolute;inset:0;box-shadow:inset 0 0 0 1px #fff;
+ background:linear-gradient(#999,#999) 50% 0/1px 100% no-repeat,linear-gradient(#999,#999) 0 50%/100% 1px no-repeat,
+ repeating-linear-gradient(90deg,#222 0 1px,transparent 1px 10%),repeating-linear-gradient(#222 0 1px,transparent 1px 10%)}
+.steps{display:flex;height:110px;margin:10px 0}.steps div{flex:1}
+.bar{position:absolute;left:0;width:100px;height:160px;background:repeating-linear-gradient(90deg,#fff 0 10px,#000 10px 20px)}
+#fps{font-size:96px;font-weight:bold}
+#hint{position:fixed;left:50%;bottom:10px;transform:translateX(-50%);font-size:14px;color:#777;white-space:nowrap}
+</style></head><body>
+
+<div class="s">
+ <span class="k" style="left:0;top:0">stânga sus</span><span class="k" style="right:0;top:0">dreapta sus</span>
+ <span class="k" style="left:0;bottom:0">stânga jos</span><span class="k" style="right:0;bottom:0">dreapta jos</span>
+ <div class="c">
+  <h1>1 · Dioptrie</h1>
+  <p>Închide ochiul drept și rotește rotița stângă până când cel mai mic rând de mai jos se vede clar. Apoi invers.</p>
+  <p>Oprește-te la prima poziție în care e clar, nu mai departe: altfel obosesc ochii.</p>
+  <div id="sizes" style="margin-top:20px"></div>
+  <div class="row"><div class="pt chk"></div><div class="pt hl"></div><div class="pt vl"></div><svg id="sun" width="240" height="240"></svg></div>
+  <p>Cele trei pătrate trebuie să pară gri uniform. Steaua: dacă unele direcții par mai negre sau mai clare decât altele, ai astigmatism, iar rotițele nu-l corectează.</p>
+ </div>
+</div>
+
+<div class="s">
+ <div id="frame"></div>
+ <div class="c" style="top:25%">
+  <h1>2 · Încadrare</h1>
+  <p>Trebuie să vezi chenarul alb subțire pe toate cele 4 margini și crucea exact în mijloc.</p>
+  <p>Lipsește sus sau jos: schimbă pernuțele de nas sau înclină ochelarii. Crucea se vede dublă: ochelarii stau strâmb pe nas.</p>
+  <p>Marginile ceva mai moi decât centrul sunt normale la ochelarii de felul ăsta.</p>
+ </div>
+</div>
+
+<div class="s">
+ <div class="c">
+  <h1>3 · Luminozitate</h1>
+  <p>Toate treptele de pe primele două rânduri ar trebui să se distingă între ele.</p>
+  <div class="steps" id="g1"></div><div class="steps" id="g2"></div><div class="steps" id="g3"></div>
+  <div class="steps"><div style="background:#f00"></div><div style="background:#0f0"></div><div style="background:#00f"></div><div style="background:#0ff"></div><div style="background:#f0f"></div><div style="background:#ff0"></div><div style="background:#fff"></div></div>
+  <p>Negrul e transparent pe ochelari. Pentru filme pune întunecarea lentilelor la maxim (butonul de pe ochelari).</p>
+ </div>
+</div>
+
+<div class="s">
+ <div class="c" style="top:28%">
+  <h1>4 · Mișcare</h1>
+  <div id="fps">-</div>
+  <p>cadre pe secundă măsurate; trebuie să scrie aproape 120 când fereastra e pe ochelari</p>
+ </div>
+ <div class="bar" id="a" style="top:56%"></div><p style="position:absolute;top:calc(56% - 34px);left:20px">la fiecare cadru</p>
+ <div class="bar" id="b" style="top:78%"></div><p style="position:absolute;top:calc(78% - 34px);left:20px">un cadru din două (cum ar arăta la 60 Hz)</p>
+</div>
+
+<div id="hint"></div>
+<script>
+const S=[...document.querySelectorAll('.s')];let cur=0;
+const show=i=>{cur=(i+S.length)%S.length;S.forEach((s,j)=>s.classList.toggle('on',j==cur))};
+addEventListener('keydown',e=>{
+ if(e.key>='1'&&e.key<='4')show(e.key-1);
+ else if(e.key=='ArrowRight'||e.key==' ')show(cur+1);
+ else if(e.key=='ArrowLeft')show(cur-1);
+ else if(e.key=='f')document.documentElement.requestFullscreen();
+});
+show((+new URLSearchParams(location.search).get('s')||1)-1);
+
+document.getElementById('sizes').innerHTML=[9,10,11,12,14,16,20].map(px=>
+ `<div style="font-size:${px}px;margin:4px">${px} px · Ochiul reglat bine citește rândul acesta fără efort 0123456789</div>`).join('');
+const sun=document.getElementById('sun');
+for(let d=0;d<180;d+=10){const r=d*Math.PI/180,x=110*Math.cos(r),y=110*Math.sin(r);
+ sun.innerHTML+=`<line x1="${120-x}" y1="${120-y}" x2="${120+x}" y2="${120+y}" stroke="#fff" stroke-width="2"/>`}
+const steps=(id,from,to)=>{let h='';for(let i=0;i<16;i++){const v=Math.round(from+(to-from)*i/15);h+=`<div style="background:rgb(${v},${v},${v})"></div>`}document.getElementById(id).innerHTML=h};
+steps('g1',0,32);steps('g2',223,255);steps('g3',0,255);
+
+const hint=document.getElementById('hint');
+hint.textContent='1 Dioptrie · 2 Încadrare · 3 Luminozitate · 4 Mișcare · F ecran complet'+
+ (devicePixelRatio!=1?` · ATENȚIE: zoom ${devicePixelRatio}, apasă Ctrl+0 ca pătratele să fie corecte`:'');
+const fps=document.getElementById('fps'),a=document.getElementById('a'),b=document.getElementById('b');
+let t=[],n=0;
+(function loop(ts){
+ t.push(ts);while(ts-t[0]>1000)t.shift();
+ if(t.length>1)fps.textContent=Math.round((t.length-1)*1000/(ts-t[0]));
+ const x=(ts*0.96)%(innerWidth-100);
+ a.style.transform=`translateX(${x}px)`;if(n++%2==0)b.style.transform=`translateX(${x}px)`;
+ requestAnimationFrame(loop);
+})(performance.now());
+</script>
+</body></html>
