@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Test cards for VITURE glasses: viture-2d.png (fit + diopter), viture-3d.png (full SBS: per-eye diopter + axis)."""
+"""Test cards for VITURE glasses: viture-2d.png (fit + diopter), viture-3d.png (full SBS: per-eye diopter + axis),
+viture-umbre.png (shadow gradients: even stripes = every level reaches the glasses)."""
 import math
 import os
 
@@ -91,11 +92,31 @@ def card3d():
     return img
 
 
+def gradient(img, y, h, top):
+    for x in range(W):
+        v = x * (top + 1) // W
+        img.paste((v, v, v), (x, y, x + 1, y + h))
+
+
+def cardshadows():
+    img = Image.new('RGB', (W, H))
+    d = ImageDraw.Draw(img)
+    y = text(d, 60, 'Umbre: dungile din benzile de jos trebuie să fie toate la fel de late', 30, cx=W // 2)
+    text(d, y, 'dungi duble sau sărite = nuanțe pierdute pe drum', 24, cx=W // 2)
+    gradient(img, 260, 300, 47)
+    gradient(img, 640, 300, 255)
+    return img
+
+
 if __name__ == '__main__':
-    a, b = card2d(), card3d()
+    a, b, c = card2d(), card3d(), cardshadows()
     assert a.size == (W, H) and b.size == (2 * W, H)
     # left eye gets the upper cross arm only, right eye the lower one
     assert b.getpixel((CX, CY - 50)) == WHITE and b.getpixel((W + CX, CY - 50)) == (0, 0, 0)
     assert b.getpixel((CX, CY + 50)) == (0, 0, 0) and b.getpixel((W + CX, CY + 50)) == WHITE
     a.save(os.path.join(D, 'viture-2d.png'))
     b.save(os.path.join(D, 'viture-3d.png'))
+    # 48 dark levels, one stripe each, all equally wide (40 px)
+    row = [c.getpixel((x, 400))[0] for x in range(W)]
+    assert sorted(set(row)) == list(range(48)) and all(row.count(v) == 40 for v in range(48))
+    c.save(os.path.join(D, 'viture-umbre.png'))
