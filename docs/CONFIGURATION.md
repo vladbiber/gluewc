@@ -340,6 +340,14 @@ by key.
 | `enabled` | `true`, `false` | `true` |
 | `mirror` | another output's name, or `none` | `none` |
 | `adaptive_sync` | `true`, `false` | `false` |
+| `rgb` | `auto`, `full`, `limited` | `auto` |
+
+`rgb` is the kernel's "Broadcast RGB" on DP and HDMI connectors. With `auto`,
+a mode that is a TV timing (1920x1080 at 60 or 120 Hz, for one) is sent as
+16-235 instead of 0-255, and dark gradients show steps. XR glasses use exactly
+those timings, so `output = DP-1 rgb=full` gives them every shade, as a phone
+does. A TV that expects 16-235 shows crushed blacks with `full`; leave it on
+`auto`. Screens without the property, such as a laptop panel, ignore the key.
 
 A `mode` no fixed mode matches is tried as a custom mode; a monitor that
 cannot do it keeps its current one and the log says so. A key that is missing

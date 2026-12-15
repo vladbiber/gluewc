@@ -22,6 +22,8 @@
 #include <unistd.h>
 #include <wayland-server-core.h>
 #include <wlr/backend.h>
+#include <wlr/backend/drm.h>
+#include <xf86drmMode.h>
 #include <wlr/backend/libinput.h>
 #include <wlr/render/allocator.h>
 #include <wlr/render/wlr_renderer.h>
@@ -360,6 +362,7 @@ typedef struct {
 	int has_mirror;
 	char mirror[64];
 	int has_vrr, vrr;
+	int has_rgb, rgb; /* index into rgbnames */
 } OutputCfg;
 
 typedef struct {
@@ -559,6 +562,7 @@ static void outputmgrapply(struct wl_listener *listener, void *data);
 static void outputmgrapplyortest(struct wlr_output_configuration_v1 *config, int test);
 static void outputmgrtest(struct wl_listener *listener, void *data);
 static void applyoutputcfg(Monitor *m);
+static void setbroadcastrgb(struct wlr_output *o, int rgb);
 static void applyoutputcfgs(void);
 static void cfgoutput(char *v);
 static void cfgoutputcheck(void);
@@ -750,6 +754,9 @@ static int handheld;
 /* XR glasses: auto finds a VITURE, off, or an output name; card size in
  * percent of the view; diagonal field of view in degrees */
 static char xr_output[64] = "auto";
+/* output rgb=: config word and the kernel's "Broadcast RGB" enum name, same order */
+static const char *const rgbwords[] = { "auto", "full", "limited" };
+static const char *const rgbnames[] = { "Automatic", "Full", "Limited 16:235" };
 static int xr_size = 80;
 static float xr_fov = 44.5f;
 static int overview_button_swallow;
@@ -4867,6 +4874,15 @@ cfgoutput(char *v)
 		} else if (!strcmp(tok, "adaptive_sync")) {
 			o->has_vrr = 1;
 			o->vrr = parsebool(eq);
+		} else if (!strcmp(tok, "rgb")) {
+			int r;
+			for (r = 0; r < (int)LENGTH(rgbwords) && strcmp(eq, rgbwords[r]); r++);
+			if (r < (int)LENGTH(rgbwords)) {
+				o->has_rgb = 1;
+				o->rgb = r;
+			} else {
+				cfgerror("output %s: bad rgb '%s'", o->name, eq);
+			}
 		} else {
 			cfgerror("output %s: unknown key '%s'", o->name, tok);
 		}
@@ -4924,6 +4940,8 @@ outcfgoverlay(const OutputCfg *from, OutputCfg *out)
 		snprintf(out->mirror, sizeof out->mirror, "%s", from->mirror);
 	if (from->has_vrr)
 		out->vrr = from->vrr;
+	if (from->has_rgb)
+		out->rgb = from->rgb;
 }
 
 /* the compiled monrules, then "*", then the output's own line */
@@ -5174,6 +5192,8 @@ applyoutputcfg(Monitor *m)
 		if (c.vrr != (o->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED))
 			wlr_output_state_set_adaptive_sync_enabled(&st, c.vrr);
 	}
+	if (c.enabled)
+		setbroadcastrgb(o, c.rgb);
 	if (st.committed) {
 		/* not every output does VRR; keep the rest of the change */
 		if ((st.committed & WLR_OUTPUT_STATE_ADAPTIVE_SYNC_ENABLED)
@@ -5195,6 +5215,36 @@ applyoutputcfg(Monitor *m)
 	} else if (!lo || lo->x != c.x || lo->y != c.y || lo->auto_configured) {
 		wlr_output_layout_add(output_layout, o, c.x, c.y);
 	}
+}
+
+/* "Automatic" sends 16-235 on DP/HDMI whenever the timing is a TV one (1080p60/120),
+ * which costs shades; only the DRM master may change it, so gluewc does */
+void
+setbroadcastrgb(struct wlr_output *o, int rgb)
+{
+	drmModeObjectProperties *props;
+	drmModePropertyRes *p;
+	uint32_t id, i;
+	int fd, j;
+
+	if (!wlr_output_is_drm(o) || (fd = wlr_backend_get_drm_fd(o->backend)) < 0)
+		return;
+	id = wlr_drm_connector_get_id(o);
+	if (!(props = drmModeObjectGetProperties(fd, id, DRM_MODE_OBJECT_CONNECTOR)))
+		return;
+	for (i = 0; i < props->count_props; i++) {
+		if (!(p = drmModeGetProperty(fd, props->props[i])))
+			continue;
+		if (!strcmp(p->name, "Broadcast RGB"))
+			for (j = 0; j < p->count_enums; j++)
+				if (!strcmp(p->enums[j].name, rgbnames[rgb])
+						&& p->enums[j].value != props->prop_values[i]
+						&& drmModeObjectSetProperty(fd, id, DRM_MODE_OBJECT_CONNECTOR,
+							p->prop_id, p->enums[j].value))
+					wlr_log(WLR_ERROR, "%s: Broadcast RGB %s refused", o->name, rgbnames[rgb]);
+		drmModeFreeProperty(p);
+	}
+	drmModeFreeObjectProperties(props);
 }
 
 void

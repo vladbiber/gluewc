@@ -4,6 +4,9 @@
 
 ### Added
 
+- `output = NAME rgb=auto|full|limited` sets the connector's Broadcast RGB.
+  `full` stops the 16-235 squeeze the kernel applies to TV timings, which put
+  steps in the shadows of XR glasses at 1080p60/120.
 - `GLUEWC_CONFIG` picks the config file, for sessions that keep their own.
 - Hyprland IPC `killwindow <selector>`: kills the window's process, for apps
   that ignore a close request.

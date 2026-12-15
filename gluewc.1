@@ -53,9 +53,15 @@ The keys are
 .Ql scale=F ,
 .Ql transform=normal|90|180|270|flipped|flipped-90|flipped-180|flipped-270 ,
 .Ql enabled=true|false ,
-.Ql mirror=NAME | none
+.Ql mirror=NAME | none ,
+.Ql adaptive_sync=true|false
 and
-.Ql adaptive_sync=true|false .
+.Ql rgb=auto|full|limited .
+.Ql rgb=full
+sends all 256 shades to a DP or HDMI screen whose mode is a TV timing
+(1080p at 60 or 120 Hz), which
+.Ql auto
+squeezes into 16-235.
 A mirror shows the whole screen of another monitor scaled to fit;
 .Ql output = * mirror=eDP-1
 shows the laptop screen everywhere.
