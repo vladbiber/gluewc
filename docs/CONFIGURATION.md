@@ -152,6 +152,7 @@ Actions:
 | `wm:overview` | toggle overview |
 | `wm:toggle_opacity` | toggle configured window opacity |
 | `wm:xr` | XR band on or off; remembered across sessions |
+| `wm:sbs` | 3D glasses: stretch fullscreen half SBS across both eyes, or not (full SBS); remembered |
 | `wm:xr_recenter` | put the current workspace straight ahead again |
 | `wm:kill` | close the focused client |
 | `wm:mode:insert`, `wm:mode:normal` | switch keyboard mode |
@@ -333,7 +334,7 @@ by key.
 
 | Key | Values | Default |
 | --- | --- | --- |
-| `mode` | `WxH`, `WxH@Hz`, `preferred` | the monitor's preferred mode |
+| `mode` | `WxH`, `WxH@Hz`, `preferred`; a size the monitor stops offering falls back to its preferred mode | the monitor's preferred mode |
 | `pos` | `X,Y` or `auto` | `auto`: to the right of the others |
 | `scale` | `0.1` to `10`, fractions allowed | `1` |
 | `transform` | `normal`, `90`, `180`, `270`, `flipped`, `flipped-90`, `flipped-180`, `flipped-270` | `normal` |
@@ -419,6 +420,15 @@ Mod+X recenters. Mod+Shift+X (`wm:xr`, also `gluewc-hyprctl dispatch wm:xr`
 for panels) turns the band on or off; the choice is kept in
 `$XDG_STATE_HOME/gluewc/xr` (`1` or `0`) and survives a restart. Only
 turning left and right is followed, and the drift layout keeps its own canvas.
+
+In 3D (VITURE: hold the mode button) the glasses ask for 3840x1080, the left
+half for the left eye and the right half for the right one. A pinned
+`mode=1920x1080@120` the glasses no longer offer falls back to their preferred
+mode, so the switch needs no config change, and the band stays off while they
+are in 3D. A fullscreen window there gets 1920x1080 and is drawn twice as wide,
+which is what a half SBS film (YouTube, Stremio, mpv) needs. Mod+Shift+D
+(`wm:sbs`) turns the stretch off for full SBS films, which already fill
+3840x1080; the choice is kept in `$XDG_STATE_HOME/gluewc/sbs`.
 
 ## Bars and shells
 

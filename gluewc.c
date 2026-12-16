@@ -213,6 +213,7 @@ struct Client {
 	uint32_t resize; /* configure serial of a pending resize */
 	uint32_t resizeat; /* when that serial was sent, in ms */
 	double bufscale; /* scale painted on this client's buffers, 1 = untouched */
+	int sbs;         /* drawn twice as wide: one half SBS frame across both eyes */
 	int offscreen; /* nothing of it lies on its monitor, so it is not drawn */
 	int xroff; /* how far the XR band has it moved sideways right now */
 };
@@ -650,6 +651,11 @@ static void xrrecenter(const Arg *arg);
 static int xrshows(Client *c);
 static void xrtoggle(const Arg *arg);
 static int xrwants(Monitor *m);
+static int xrdevice(Monitor *m);
+static int sbsmon(Monitor *m);
+static void sbsapply(Monitor *m);
+static int sbswide(Client *c);
+static void sbstoggle(const Arg *arg);
 static void xrwake(void);
 static void swipefocus(int dir);
 static void overviewfocuscol(int dir);
@@ -760,6 +766,8 @@ static char xr_output[64] = "auto";
 /* Mod+Shift+X, kept across sessions; the command that runs the head tracker */
 static int xr_on = 1;
 static char xr_driver[512];
+/* Mod+Shift+D: stretch fullscreen across both eyes when the glasses are in 3D */
+static int sbs_stretch = 1;
 /* output rgb=: config word and the kernel's "Broadcast RGB" enum name, same order */
 static const char *const rgbwords[] = { "auto", "full", "limited" };
 static const char *const rgbnames[] = { "Automatic", "Full", "Limited 16:235" };
@@ -1152,7 +1160,8 @@ clientclip(Client *c)
 			|| !client_surface(c)->mapped || client_is_unmanaged(c))
 		return;
 	/* the scaled paths (camera zoom, open animation) crop for themselves */
-	if (c->bufscale != 1.0 || (c->anim.scale > 0.0f && c->anim.scale < 1.0f))
+	if (c->bufscale != 1.0 || c->sbs
+			|| (c->anim.scale > 0.0f && c->anim.scale < 1.0f))
 		return;
 	bw = (int)c->bw;
 	clientcropbox(c, &crop);
@@ -2169,12 +2178,18 @@ xrdetach(void)
 static int
 xrwants(Monitor *m)
 {
+	/* in 3D the picture is fixed to each eye: no band to look around */
+	return !m->mirroring && xr_on && xrdevice(m) && !sbsmon(m);
+}
+
+/* the glasses, whatever the band is doing */
+static int
+xrdevice(Monitor *m)
+{
 	struct wlr_output *o = m->wlr_output;
 	const char *f[3] = {o->make, o->model, o->description}, *p;
 	int i;
 
-	if (m->mirroring || !xr_on)
-		return 0;
 	if (strcmp(xr_output, "auto"))
 		return !strcmp(xr_output, o->name);
 	for (i = 0; i < 3; i++)
@@ -3724,7 +3739,7 @@ typedef struct {
 typedef struct {
 	DriftSurface list[24];
 	int n;
-	double z;
+	double z, zx;        /* zx: horizontal, twice z for a 3D SBS window */
 	int ox, oy;          /* where the clip origin lands on screen */
 	struct wlr_box clip; /* unscaled, in surface-local coordinates */
 	const struct wlr_box *crop; /* monitor box in the same space as ox/oy */
@@ -3758,15 +3773,18 @@ driftpointinput(struct wlr_scene_buffer *buffer, double *sx, double *sy)
 	struct wlr_scene_surface *s = wlr_scene_surface_try_from_buffer(buffer);
 	struct wlr_scene_node *n;
 	Client *c = NULL;
-	double z = 1.0;
+	double z = 1.0, zx = 1.0;
 
 	if (!s)
 		return false;
 	for (n = &buffer->node; n && !c; n = n->parent ? &n->parent->node : NULL)
 		c = n->data;
-	if (c && c->type != LayerShell && c->bufscale > 0.0)
-		z = c->bufscale;
-	*sx /= z;
+	if (c && c->type != LayerShell) {
+		if (c->bufscale > 0.0)
+			z = c->bufscale;
+		zx = c->sbs ? 2 * z : z;
+	}
+	*sx /= zx;
 	*sy /= z;
 	return wlr_point_accepts_input ? wlr_point_accepts_input(buffer, sx, sy)
 			: wlr_surface_point_accepts_input(s->surface, *sx, *sy);
@@ -3800,9 +3818,9 @@ driftscalebuf(struct wlr_scene_buffer *buffer, int sx, int sy, void *data)
 			ds->clip.y + ds->clip.height);
 	if (x2 <= x1 || y2 <= y1)
 		return;
-	tx = ds->ox + (int)round((x1 - ds->clip.x) * ds->z);
+	tx = ds->ox + (int)round((x1 - ds->clip.x) * ds->zx);
 	ty = ds->oy + (int)round((y1 - ds->clip.y) * ds->z);
-	dst = (struct wlr_box){tx, ty, MAX(1, (int)round((x2 - x1) * ds->z)),
+	dst = (struct wlr_box){tx, ty, MAX(1, (int)round((x2 - x1) * ds->zx)),
 			MAX(1, (int)round((y2 - y1) * ds->z))};
 	vis = dst;
 	if (ds->crop && !boxclip(&vis, ds->crop)) {
@@ -3825,9 +3843,9 @@ driftscalebuf(struct wlr_scene_buffer *buffer, int sx, int sy, void *data)
 				/ MAX(1, s->surface->current.width) : 1.0;
 		double by = buffer->buffer ? (double)buffer->buffer->height
 				/ MAX(1, s->surface->current.height) : 1.0;
-		src.x = (x1 - ds->list[i].x + (vis.x - dst.x) / ds->z) * bx;
+		src.x = (x1 - ds->list[i].x + (vis.x - dst.x) / ds->zx) * bx;
 		src.y = (y1 - ds->list[i].y + (vis.y - dst.y) / ds->z) * by;
-		src.width = vis.width / ds->z * bx;
+		src.width = vis.width / ds->zx * bx;
 		src.height = vis.height / ds->z * by;
 		wlr_scene_buffer_set_source_box(buffer, &src);
 	} else {
@@ -3842,10 +3860,10 @@ driftscalebuf(struct wlr_scene_buffer *buffer, int sx, int sy, void *data)
 
 static void
 driftscalesurface(struct wlr_scene_tree *tree, struct wlr_surface *surface,
-		double z, int ox, int oy, const struct wlr_box *clip,
+		double z, double zx, int ox, int oy, const struct wlr_box *clip,
 		const struct wlr_box *crop)
 {
-	DriftScale ds = {.n = 0, .z = z, .ox = ox, .oy = oy, .clip = *clip,
+	DriftScale ds = {.n = 0, .z = z, .zx = zx, .ox = ox, .oy = oy, .clip = *clip,
 		.crop = crop};
 
 	wlr_surface_for_each_surface(surface, driftcollect, &ds);
@@ -3853,7 +3871,7 @@ driftscalesurface(struct wlr_scene_tree *tree, struct wlr_surface *surface,
 }
 
 static void
-driftscalepopups(struct wl_list *popups, double z, int ox, int oy)
+driftscalepopups(struct wl_list *popups, double z, double zx, int ox, int oy)
 {
 	/* popups hang off the client's tree, so they are scaled separately;
 	 * their position comes from the protocol, never from the scene.
@@ -3871,11 +3889,11 @@ driftscalepopups(struct wl_list *popups, double z, int ox, int oy)
 		clip = p->base->geometry;
 		if (clip.width <= 0 || clip.height <= 0)
 			continue;
-		tx = ox + (int)round(p->current.geometry.x * z);
+		tx = ox + (int)round(p->current.geometry.x * zx);
 		ty = oy + (int)round(p->current.geometry.y * z);
 		wlr_scene_node_set_position(&tree->node, tx, ty);
-		driftscalesurface(tree, p->base->surface, z, tx, ty, &clip, NULL);
-		driftscalepopups(&p->base->popups, z, 0, 0);
+		driftscalesurface(tree, p->base->surface, z, zx, tx, ty, &clip, NULL);
+		driftscalepopups(&p->base->popups, z, zx, 0, 0);
 	}
 }
 
@@ -3905,13 +3923,13 @@ driftscaleclient(Client *c, double z)
 	r = (c->isfullscreen || c->isfakefull) ? 0
 			: MIN(MAX(0, corner_radius), MIN(c->geom.width, c->geom.height) / 2);
 	clientborders(c, c->geom.width, c->geom.height, bw, r, &vis);
-	driftscalesurface(c->scene_surface, client_surface(c), z, bw, bw, &clip,
+	driftscalesurface(c->scene_surface, client_surface(c), z, z, bw, bw, &clip,
 			&crop);
 #ifdef XWAYLAND
 	if (c->type != XDGShell)
 		return;
 #endif
-	driftscalepopups(&c->surface.xdg->popups, z, bw, bw);
+	driftscalepopups(&c->surface.xdg->popups, z, z, bw, bw);
 }
 
 /* --- scaling a live window for the open animation ---
@@ -3948,7 +3966,7 @@ clientscale(Client *c, float z)
 	clientoffscreen(c, 0);
 	clientborders(c, w, h, bw, r, &vis);
 	client_get_clip(c, &clip);
-	driftscalesurface(c->scene_surface, client_surface(c), z, bw, bw, &clip,
+	driftscalesurface(c->scene_surface, client_surface(c), z, z, bw, bw, &clip,
 			&crop);
 }
 
@@ -3960,10 +3978,12 @@ clientunscale(Client *c)
 	struct wlr_box clip;
 	int bw = (int)c->bw, r;
 
-	if ((c->anim.scale == 0.0f || c->anim.scale >= 1.0f) && c->bufscale == 1.0)
+	if ((c->anim.scale == 0.0f || c->anim.scale >= 1.0f) && c->bufscale == 1.0
+			&& !c->sbs)
 		return;
 	c->anim.scale = 1.0f;
 	c->bufscale = 1.0;
+	c->sbs = 0;
 	if (!c->scene || !c->scene_surface || !client_surface(c)->mapped)
 		return;
 	r = (c->isfullscreen || c->isfakefull) ? 0
@@ -3971,9 +3991,65 @@ clientunscale(Client *c)
 					MIN(c->geom.width, c->geom.height) / 2);
 	clientborders(c, c->geom.width, c->geom.height, bw, r, NULL);
 	client_get_clip(c, &clip);
-	driftscalesurface(c->scene_surface, client_surface(c), 1.0, bw, bw, &clip,
-			NULL);
+	driftscalesurface(c->scene_surface, client_surface(c), 1.0, 1.0, bw, bw,
+			&clip, NULL);
 	clientclip(c);
+}
+
+/* --- 3D: the glasses in SBS mode show the left half to the left eye and the
+ * right half to the right one.  A fullscreen window gets half the width and
+ * is drawn twice as wide, so a half SBS film fills both eyes. */
+static int
+sbsmon(Monitor *m)
+{
+	return !m->mirroring && m->m.width >= 3 * m->m.height && xrdevice(m);
+}
+
+int
+sbswide(Client *c)
+{
+	return sbs_stretch && c->isfullscreen && c->mon && sbsmon(c->mon);
+}
+
+static void
+sbsscale(Client *c)
+{
+	struct wlr_box clip;
+	int bw = (int)c->bw;
+
+	client_get_clip(c, &clip);
+	clip.width = MAX(1, c->geom.width / 2 - 2 * bw);
+	clip.height = MAX(1, c->geom.height - 2 * bw);
+	driftscalesurface(c->scene_surface, client_surface(c), 1.0, 2.0, bw, bw,
+			&clip, NULL);
+#ifdef XWAYLAND
+	if (c->type != XDGShell)
+		return;
+#endif
+	driftscalepopups(&c->surface.xdg->popups, 1.0, 2.0, bw, bw);
+}
+
+void
+sbsapply(Monitor *m)
+{
+	/* commits reset the buffer sizes, so the stretch goes back on per frame */
+	Client *c;
+
+	wl_list_for_each(c, &clients, link)
+		if (c->sbs && c->mon == m && client_surface(c)->mapped)
+			sbsscale(c);
+}
+
+void
+sbstoggle(const Arg *arg)
+{
+	Client *c;
+
+	sbs_stretch = !sbs_stretch;
+	statewrite("sbs", sbs_stretch ? "1\n" : "0\n");
+	wl_list_for_each(c, &clients, link)
+		if (c->isfullscreen && c->mon)
+			resize(c, c->mon->m, 0);
 }
 
 void
@@ -5205,9 +5281,12 @@ applyoutputcfg(Monitor *m)
 		wlr_output_state_set_enabled(&st, c.enabled);
 	if (c.enabled) {
 		if (c.mw) {
+			int sized = 0;
+
 			wl_list_for_each(mode, &o->modes, link) {
 				if (mode->width != c.mw || mode->height != c.mh)
 					continue;
+				sized = 1;
 				if (!c.mhz) {
 					if (!want)
 						want = mode;
@@ -5216,6 +5295,10 @@ applyoutputcfg(Monitor *m)
 					want = mode;
 				}
 			}
+			/* a screen that stopped offering that size (VITURE in 3D only
+			 * offers 3840x1080) gets its own preferred mode back */
+			if (!want && !sized && !wl_list_empty(&o->modes))
+				want = wlr_output_preferred_mode(o);
 			if (want) {
 				if (o->current_mode != want)
 					wlr_output_state_set_mode(&st, want);
@@ -8231,6 +8314,7 @@ rendermon(struct wl_listener *listener, void *data)
 	/* The overview clones the live buffers, so the camera zoom has to be on
 	 * them before anything is built from them this frame. */
 	driftapply(m);
+	sbsapply(m);
 	if (!skipframe)
 		animpending |= wsdragframe(m);
 
@@ -8405,7 +8489,7 @@ resize(Client *c, struct wlr_box geo, int interact)
 	struct wlr_box *bbox;
 	struct wlr_box clip;
 	int oldx = c->geom.x, oldy = c->geom.y;
-	int drifted;
+	int drifted, wide;
 	uint32_t serial;
 
 	if (!c->mon || !client_surface(c)->mapped)
@@ -8446,8 +8530,10 @@ resize(Client *c, struct wlr_box geo, int interact)
 
 	/* a window that left the canvas keeps its scaled buffers until it next
 	 * commits, which is long enough to click on the wrong place */
-	if (!drifted && c->bufscale != 1.0 && !c->anim.active)
+	if ((!drifted && c->bufscale != 1.0 && !c->anim.active)
+			|| (c->sbs && !sbswide(c)))
 		clientunscale(c);
+	wide = sbswide(c);
 
 	/* this is a no-op if size hasn't changed */
 	if (drifted) {
@@ -8457,8 +8543,8 @@ resize(Client *c, struct wlr_box geo, int interact)
 				MAX(1, c->canvas.width - 2 * (int)c->bw),
 				MAX(1, c->canvas.height - 2 * (int)c->bw));
 	} else {
-		serial = client_set_size(c, c->geom.width - 2 * c->bw,
-				c->geom.height - 2 * c->bw);
+		serial = client_set_size(c, (wide ? c->geom.width / 2 : c->geom.width)
+				- 2 * c->bw, c->geom.height - 2 * c->bw);
 	}
 	if (serial && serial != c->resize)
 		c->resizeat = now_ms();
@@ -8468,9 +8554,13 @@ resize(Client *c, struct wlr_box geo, int interact)
 		clip.width = MAX(1, c->canvas.width - 2 * (int)c->bw);
 		clip.height = MAX(1, c->canvas.height - 2 * (int)c->bw);
 	}
+	if (wide)
+		clip.width = MAX(1, c->geom.width / 2 - 2 * (int)c->bw);
 	wlr_scene_subsurface_tree_set_clip(&c->scene_surface->node, &clip);
 	if (drifted && (driftz(c->mon, c->ws) != 1.0 || c->mon->driftscaled))
 		driftscaleclient(c, driftz(c->mon, c->ws));
+	if ((c->sbs = wide))
+		sbsscale(c);
 	/* the frame and the crop to the monitor, for whatever is not scaled */
 	clientclip(c);
 }
@@ -9201,6 +9291,7 @@ cfgaction(const char *act, void (**func)(const Arg *), Arg *arg)
 		{ "wm:quit",                  quit,                 {0} },
 		{ "wm:reload",                reloadconfig,         {0} },
 		{ "wm:xr",                    xrtoggle,             {0} },
+		{ "wm:sbs",                   sbstoggle,            {0} },
 		{ "wm:xr_recenter",           xrrecenter,           {0} },
 		{ "wm:restart",               reloadconfig,         {0} },
 		{ "wm:overview",              overviewtoggle,       {0} },
@@ -9773,6 +9864,11 @@ setup(void)
 	if (layoutstatepath(xrstate, sizeof xrstate - 4)
 			&& (f = fopen(strcat(xrstate, "/xr"), "r"))) {
 		xr_on = fgetc(f) != '0';
+		fclose(f);
+	}
+	if (layoutstatepath(xrstate, sizeof xrstate - 5)
+			&& (f = fopen(strcat(xrstate, "/sbs"), "r"))) {
+		sbs_stretch = fgetc(f) != '0';
 		fclose(f);
 	}
 
