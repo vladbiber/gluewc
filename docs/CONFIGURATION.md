@@ -430,6 +430,19 @@ which is what a half SBS film (YouTube, Stremio, mpv) needs. Mod+Shift+D
 (`wm:sbs`) turns the stretch off for full SBS films, which already fill
 3840x1080; the choice is kept in `$XDG_STATE_HOME/gluewc/sbs`.
 
+`tools/viture-3d.c` switches the glasses between 2D and 3D over USB, like the
+mode button, through XRLinuxDriver's `libglasses.so` (build line at its top).
+`viture-3d` toggles, `on`, `off` and `status` are explicit. To put it on
+Mod+Shift+D and the stretch on Mod+Ctrl+D (uppercase D replaces the built-in
+key):
+
+```
+bind_insert = mod+shift+D = spawn:viture-3d
+bind_insert = mod+ctrl+d = wm:sbs
+```
+
+While xr_driver runs (band on) it may not get the glasses: turn the band off first.
+
 ## Bars and shells
 
 Layer-shell panels reserve their exclusive area automatically, including during

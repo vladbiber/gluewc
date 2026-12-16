@@ -27,7 +27,7 @@ static const struct wl_registry_listener reg_lis = { reg_global, reg_remove };
 struct keymapent { const char *name; int code; };
 static const struct keymapent keys[] = {
 	{"1",2},{"2",3},{"3",4},{"4",5},{"5",6},{"6",7},{"7",8},{"8",9},{"9",10},
-	{"q",16},{"t",20},{"g",34},{"i",23},{"s",31},{"f",33},{"h",35},{"j",36},{"k",37},{"l",38},
+	{"q",16},{"t",20},{"g",34},{"i",23},{"s",31},{"d",32},{"f",33},{"h",35},{"j",36},{"k",37},{"l",38},
 	{"c",46},{"v",47},{"b",48},{"r",19},{"o",24},{"m",50},{"n",49},{"w",17},{"x",45},
 	{"0",11},{"minus",12},{"equal",13},
 	{"comma",51},{"period",52},
