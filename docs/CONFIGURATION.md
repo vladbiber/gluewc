@@ -151,7 +151,7 @@ Actions:
 | `wm:reload` | reload the runtime config |
 | `wm:overview` | toggle overview |
 | `wm:toggle_opacity` | toggle configured window opacity |
-| `wm:xr` | XR band on or off for the focused monitor |
+| `wm:xr` | XR band on or off; remembered across sessions |
 | `wm:xr_recenter` | put the current workspace straight ahead again |
 | `wm:kill` | close the focused client |
 | `wm:mode:insert`, `wm:mode:normal` | switch keyboard mode |
@@ -402,14 +402,22 @@ eyes on its own.
 xr_output = auto   # auto finds a VITURE, off, or an output name (gluewc-msg outputs)
 xr_size   = 80     # how much of the view one workspace takes, 30-100 percent
 xr_fov    = 44.5   # diagonal field of view of the glasses, in degrees
+xr_driver = ~/.local/bin/xr-driver-run   # optional: head tracker, run only while the band is up
 ```
 
 Head tracking comes from [XRLinuxDriver](https://github.com/wheaney/XRLinuxDriver).
 Run it in virtual display mode (`xr_driver_cli -vd`): that publishes the pose
 and stops the head moving the mouse. Its installer needs systemd; elsewhere,
-copy the binary, its libraries and its udev rule by hand and start `xrDriver`
-from `autostart` with `LD_LIBRARY_PATH` set to the libraries. Without the
-driver the band does not move: the neighbours just peek in at the edges. Mod+X recenters, Mod+Shift+X turns the band on or off. Only
+copy the binary, its libraries and its udev rule by hand and point `xr_driver`
+at a script that runs `xrDriver` with `LD_LIBRARY_PATH` set to the libraries.
+gluewc starts that command (in a process group of its own) when a band comes
+up and stops it when the band goes off or the glasses are unplugged, so the
+tracker takes no memory while it is not used. Without the driver the band
+does not move: the neighbours just peek in at the edges.
+
+Mod+X recenters. Mod+Shift+X (`wm:xr`, also `gluewc-hyprctl dispatch wm:xr`
+for panels) turns the band on or off; the choice is kept in
+`$XDG_STATE_HOME/gluewc/xr` (`1` or `0`) and survives a restart. Only
 turning left and right is followed, and the drift layout keeps its own canvas.
 
 ## Bars and shells

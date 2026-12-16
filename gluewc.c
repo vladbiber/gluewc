@@ -333,7 +333,7 @@ struct Monitor {
 	Monitor *mirror_src; /* the source it copies right now, or NULL */
 	int mirroring;
 	/* XR glasses: the workspaces hang side by side around the head */
-	int xr, xrforce, xrcinema, xrlook;
+	int xr, xrcinema, xrlook;
 	unsigned int xrmask; /* workspaces drawn in the band */
 	double xrbase, xrshown; /* workspace straight ahead at the reference yaw */
 	float xrref;
@@ -644,6 +644,7 @@ static int wsdragframe(Monitor *m);
 static void wsdragtile(Monitor *m, unsigned int ws);
 static void xrcard(Monitor *m, struct wlr_box *b);
 static void xrcenter(Monitor *m);
+static void xrdriver(int on);
 static int xrframe(Monitor *m);
 static void xrrecenter(const Arg *arg);
 static int xrshows(Client *c);
@@ -660,6 +661,8 @@ static void setfloating(Client *c, int floating);
 static void setfullscreen(Client *c, int fullscreen);
 static void setlayout(Monitor *m, unsigned int lt);
 static int layoutstatepath(char *buf, size_t size);
+static void statewrite(const char *name, const char *text);
+static int cfgaction(const char *act, void (**func)(const Arg *), Arg *arg);
 static const char *layoutname(unsigned int lt);
 static void loadlayoutstate(void);
 static void savelayoutstate(unsigned int lt);
@@ -754,6 +757,9 @@ static int handheld;
 /* XR glasses: auto finds a VITURE, off, or an output name; card size in
  * percent of the view; diagonal field of view in degrees */
 static char xr_output[64] = "auto";
+/* Mod+Shift+X, kept across sessions; the command that runs the head tracker */
+static int xr_on = 1;
+static char xr_driver[512];
 /* output rgb=: config word and the kernel's "Broadcast RGB" enum name, same order */
 static const char *const rgbwords[] = { "auto", "full", "limited" };
 static const char *const rgbnames[] = { "Automatic", "Full", "Limited 16:235" };
@@ -2099,6 +2105,7 @@ static struct wl_event_source *xrtimer;
 static float xryaw, xrstamp;
 static uint32_t xrstampat;
 static int xrlive;
+static pid_t xrdriverpid;
 
 static void *
 xrshm(const char *name, size_t size)
@@ -2115,6 +2122,37 @@ xrshm(const char *name, size_t size)
 			|| (p = shmat(id, NULL, SHM_RDONLY)) == (void *)-1)
 		return NULL;
 	return p;
+}
+
+/* the head tracker runs only while a band is up */
+static void
+xrdriver(int on)
+{
+	char path[32], buf[512], *p;
+	FILE *f;
+	int ppid = 0;
+
+	if (on && !xrdriverpid && *xr_driver) {
+		if ((xrdriverpid = fork()) == 0) {
+			dup2(STDERR_FILENO, STDOUT_FILENO);
+			setsid();
+			execl("/bin/sh", "/bin/sh", "-c", xr_driver, NULL);
+			childdie("xr_driver execl", "/bin/sh");
+		}
+		if (xrdriverpid < 0)
+			xrdriverpid = 0;
+	} else if (!on && xrdriverpid) {
+		/* SIGCHLD reaps it, so the pid may belong to someone else by now */
+		snprintf(path, sizeof path, "/proc/%d/stat", (int)xrdriverpid);
+		if ((f = fopen(path, "r"))) {
+			if (fgets(buf, sizeof buf, f) && (p = strrchr(buf, ')')))
+				sscanf(p + 1, " %*c %d", &ppid);
+			fclose(f);
+		}
+		if (ppid == getpid())
+			kill(-xrdriverpid, SIGTERM);
+		xrdriverpid = 0;
+	}
 }
 
 static void
@@ -2135,10 +2173,8 @@ xrwants(Monitor *m)
 	const char *f[3] = {o->make, o->model, o->description}, *p;
 	int i;
 
-	if (m->mirroring)
+	if (m->mirroring || !xr_on)
 		return 0;
-	if (m->xrforce)
-		return m->xrforce > 0;
 	if (strcmp(xr_output, "auto"))
 		return !strcmp(xr_output, o->name);
 	for (i = 0; i < 3; i++)
@@ -2181,6 +2217,7 @@ xrpoll(void *data)
 
 	wl_list_for_each(m, &mons, link)
 		any |= m->xr;
+	xrdriver(any);
 	if (!any) {
 		xrdetach();
 		xrlive = 0;
@@ -2321,11 +2358,14 @@ xrrecenter(const Arg *arg)
 void
 xrtoggle(const Arg *arg)
 {
-	if (!selmon)
-		return;
-	selmon->xrforce = selmon->xr ? -1 : 1;
-	arrangelayers(selmon);
-	arrange(selmon);
+	Monitor *m;
+
+	xr_on = !xr_on;
+	statewrite("xr", xr_on ? "1\n" : "0\n");
+	wl_list_for_each(m, &mons, link) {
+		arrangelayers(m);
+		arrange(m);
+	}
 }
 
 void
@@ -4221,6 +4261,7 @@ cleanup(void)
 #endif
 	wl_display_destroy_clients(dpy);
 	closeanimclear(NULL);
+	xrdriver(0);
 	if (child_pid > 0) {
 		kill(-child_pid, SIGTERM);
 		waitpid(child_pid, NULL, 0);
@@ -9473,28 +9514,36 @@ loadlayoutstate(void)
 }
 
 void
-savelayoutstate(unsigned int lt)
+statewrite(const char *name, const char *text)
 {
-	char path[600], dir[512];
+	char path[600], dir[512], *slash;
 	FILE *f;
 
-	if (!remember_layout || !layoutstatepath(dir, sizeof dir))
+	if (!layoutstatepath(dir, sizeof dir))
 		return;
 	/* the parent of the state dir usually exists already; create both anyway */
-	{
-		char *slash = strrchr(dir, '/');
-		if (slash) {
-			*slash = '\0';
-			mkdir(dir, 0700);
-			*slash = '/';
-		}
+	if ((slash = strrchr(dir, '/'))) {
+		*slash = '\0';
+		mkdir(dir, 0700);
+		*slash = '/';
 	}
 	mkdir(dir, 0700);
-	snprintf(path, sizeof path, "%s/layout", dir);
+	snprintf(path, sizeof path, "%s/%s", dir, name);
 	if (!(f = fopen(path, "w")))
 		return;
-	fprintf(f, "%s\n", layoutname(lt));
+	fputs(text, f);
 	fclose(f);
+}
+
+void
+savelayoutstate(unsigned int lt)
+{
+	char text[16];
+
+	if (!remember_layout)
+		return;
+	snprintf(text, sizeof text, "%s\n", layoutname(lt));
+	statewrite("layout", text);
 }
 
 void
@@ -9502,25 +9551,7 @@ saveoverviewstate(int active)
 {
 	/* published so the shell can put a dock on screen while the overview is
 	 * up; no other compositor writes this, so the dock stays gluewc-only */
-	char path[600], dir[512];
-	FILE *f;
-
-	if (!layoutstatepath(dir, sizeof dir))
-		return;
-	{
-		char *slash = strrchr(dir, '/');
-		if (slash) {
-			*slash = '\0';
-			mkdir(dir, 0700);
-			*slash = '/';
-		}
-	}
-	mkdir(dir, 0700);
-	snprintf(path, sizeof path, "%s/overview", dir);
-	if (!(f = fopen(path, "w")))
-		return;
-	fprintf(f, "%d\n", active ? 1 : 0);
-	fclose(f);
+	statewrite("overview", active ? "1\n" : "0\n");
 }
 
 void
@@ -9546,6 +9577,7 @@ readconfig(void)
 	free(outcfgs);
 	outcfgs = NULL;
 	noutcfgs = 0;
+	xr_driver[0] = '\0';
 
 	if ((env = getenv("GLUEWC_CONFIG")) && *env)
 		snprintf(path, sizeof path, "%s", env);
@@ -9643,6 +9675,8 @@ readconfig(void)
 					runkeys[i] = runkeys[--nrunkeys];
 				else
 					i++;
+		} else if (!strcmp(k, "xr_driver")) {
+			snprintf(xr_driver, sizeof xr_driver, "%s", v);
 		} else if (!strcmp(k, "xr_output")) {
 			snprintf(xr_output, sizeof xr_output, "%s", v);
 		} else if (!strcmp(k, "xr_size")) {
@@ -9721,6 +9755,8 @@ void
 setup(void)
 {
 	int drm_fd, i, sig[] = {SIGCHLD, SIGINT, SIGTERM, SIGPIPE};
+	char xrstate[512];
+	FILE *f;
 	struct sigaction sa = {.sa_flags = SA_RESTART, .sa_handler = handlesig};
 	sigemptyset(&sa.sa_mask);
 
@@ -9733,6 +9769,12 @@ setup(void)
 	wlr_log_init(log_level, logfilter);
 
 	readconfig();
+	/* the band stays as Mod+Shift+X last left it */
+	if (layoutstatepath(xrstate, sizeof xrstate - 4)
+			&& (f = fopen(strcat(xrstate, "/xr"), "r"))) {
+		xr_on = fgetc(f) != '0';
+		fclose(f);
+	}
 
 	/* The Wayland display is managed by libwayland. It handles accepting
 	 * clients from the Unix socket, manging Wayland globals, and so on. */

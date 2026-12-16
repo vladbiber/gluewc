@@ -1107,6 +1107,13 @@ classic:
 			hyprsetlayout(sp ? sp + 1 : rest);
 		} else if (!strcmp(d, "hidecursor")) {
 			hidecursor();
+		} else if (!strncmp(d, "wm:", 3)) {
+			/* gluewc's own bind actions, so a shell can press them */
+			void (*func)(const Arg *);
+			Arg arg;
+			if (!cfgaction(d, &func, &arg))
+				return "invalid dispatcher";
+			func(&arg);
 		} else {
 			return "invalid dispatcher";
 		}

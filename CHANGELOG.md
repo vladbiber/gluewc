@@ -4,6 +4,13 @@
 
 ### Added
 
+- `xr_driver = <command>` runs the XR head tracker only while the band is up
+  and stops its process group when the band goes off, the glasses are
+  unplugged or gluewc quits.
+- Mod+Shift+X turns the XR band on or off on every output and the choice is
+  remembered in `$XDG_STATE_HOME/gluewc/xr`.
+- Hyprland IPC `dispatch wm:<action>` runs any gluewc bind action, so a panel
+  can toggle the XR band with `dispatch wm:xr`.
 - `output = NAME rgb=auto|full|limited` sets the connector's Broadcast RGB.
   `full` stops the 16-235 squeeze the kernel applies to TV timings, which put
   steps in the shadows of XR glasses at 1080p60/120.
