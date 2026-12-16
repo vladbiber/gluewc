@@ -153,6 +153,7 @@ Actions:
 | `wm:toggle_opacity` | toggle configured window opacity |
 | `wm:xr` | XR band on or off; remembered across sessions |
 | `wm:sbs` | 3D glasses: stretch fullscreen half SBS across both eyes, or not (full SBS); remembered |
+| `wm:deband` | XR glasses: smooth banding in dark gradients, or not; on by default, remembered |
 | `wm:xr_recenter` | put the current workspace straight ahead again |
 | `wm:kill` | close the focused client |
 | `wm:mode:insert`, `wm:mode:normal` | switch keyboard mode |
@@ -442,6 +443,13 @@ bind_insert = mod+ctrl+d = wm:sbs
 ```
 
 While xr_driver runs (band on) it may not get the glasses: turn the band off first.
+
+On the `xr_output` glasses every frame goes through a deband pass before it
+is shown: where neighbouring pixels differ by under 3 codes, as in dark
+gradients of 8-bit video, they are averaged and dithered, so the steps the
+micro-OLED makes visible blend. Exact colours (text, UI, black) come out
+unchanged. Mod+Shift+B (`wm:deband`) turns it off and on; the choice is kept in
+`$XDG_STATE_HOME/gluewc/deband`. Other screens are never touched.
 
 ## Bars and shells
 

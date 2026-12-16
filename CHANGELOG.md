@@ -7,6 +7,9 @@
 - 3D on XR glasses: in SBS mode (3840x1080) a fullscreen window is drawn twice
   as wide, so half SBS films fill both eyes; Mod+Shift+D (`wm:sbs`) shows full
   SBS films at native width and is remembered in `$XDG_STATE_HOME/gluewc/sbs`.
+- Deband on XR glasses: dark gradients are smoothed and dithered before
+  they reach the micro-OLED, while exact colours stay exact; Mod+Shift+B
+  (`wm:deband`) toggles it and is remembered in `$XDG_STATE_HOME/gluewc/deband`.
 - `tools/viture-3d`: switch VITURE glasses between 2D and 3D from a key
   instead of holding their button.
 - An output whose pinned `mode` size is no longer offered falls back to its

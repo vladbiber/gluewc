@@ -26,7 +26,10 @@
 #include <xf86drmMode.h>
 #include <wlr/backend/libinput.h>
 #include <wlr/render/allocator.h>
+#include <wlr/render/drm_syncobj.h>
+#include <wlr/render/swapchain.h>
 #include <wlr/render/wlr_renderer.h>
+#include <wlr/interfaces/wlr_output.h>
 #include <wlr/types/wlr_alpha_modifier_v1.h>
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_cursor.h>
@@ -339,6 +342,11 @@ struct Monitor {
 	double xrbase, xrshown; /* workspace straight ahead at the reference yaw */
 	float xrref;
 	uint32_t xrtick;
+	/* glasses deband: the scene draws into dbsc, a shader pass copies it out */
+	struct wlr_swapchain *dbsc;
+	struct wlr_drm_syncobj_timeline *dbtl;
+	uint64_t dbpoint;
+	int dblock;
 };
 
 typedef struct {
@@ -656,6 +664,9 @@ static int sbsmon(Monitor *m);
 static void sbsapply(Monitor *m);
 static int sbswide(Client *c);
 static void sbstoggle(const Arg *arg);
+static void commitmon(Monitor *m);
+static void debandfree(Monitor *m);
+static void debandtoggle(const Arg *arg);
 static void xrwake(void);
 static void swipefocus(int dir);
 static void overviewfocuscol(int dir);
@@ -768,6 +779,10 @@ static int xr_on = 1;
 static char xr_driver[512];
 /* Mod+Shift+D: stretch fullscreen across both eyes when the glasses are in 3D */
 static int sbs_stretch = 1;
+/* Mod+Shift+B, kept across sessions: smooth the glasses' dark-scene banding */
+static int deband_on = 1;
+static GLuint dbprog;
+static GLint dbtexloc, dbpxloc;
 /* output rgb=: config word and the kernel's "Broadcast RGB" enum name, same order */
 static const char *const rgbwords[] = { "auto", "full", "limited" };
 static const char *const rgbnames[] = { "Automatic", "Full", "Limited 16:235" };
@@ -4052,6 +4067,221 @@ sbstoggle(const Arg *arg)
 			resize(c, c->mon->m, 0);
 }
 
+/* deband after mpv's: where four random neighbours average within a few
+ * codes of a pixel, take the average; the +-0.49 code dither then rounds it.
+ * Exact values (text, UI, black) round back to themselves untouched. */
+static const char dbvert[] =
+	"attribute vec2 pos;\n"
+	"varying vec2 uv;\n"
+	"void main() { uv = pos; gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0); }\n";
+static const char dbfrag[] =
+	"precision highp float;\n"
+	"varying vec2 uv;\n"
+	"uniform sampler2D tex;\n"
+	"uniform vec2 px;\n"
+	"float rnd(vec2 p) {\n"
+	"	vec3 q = fract(p.xyx * 0.1031);\n"
+	"	q += dot(q, q.yzx + 33.33);\n"
+	"	return fract((q.x + q.y) * q.z);\n"
+	"}\n"
+	"void main() {\n"
+	"	vec2 p = gl_FragCoord.xy;\n"
+	"	vec3 c = texture2D(tex, uv).rgb;\n"
+	"	for (int i = 1; i <= 2; i++) {\n"
+	"		float f = float(i);\n"
+	"		float a = rnd(p + 17.0 * f) * 6.2831853;\n"
+	"		vec2 o = rnd(p.yx + 31.0 * f) * 16.0 * f * vec2(cos(a), sin(a));\n"
+	"		vec3 avg = 0.25 * (texture2D(tex, uv + o * px).rgb\n"
+	"			+ texture2D(tex, uv - o * px).rgb\n"
+	"			+ texture2D(tex, uv + vec2(-o.y, o.x) * px).rgb\n"
+	"			+ texture2D(tex, uv + vec2(o.y, -o.x) * px).rgb);\n"
+	"		if (all(lessThan(abs(c - avg), vec3(3.0 / 255.0 / f))))\n"
+	"			c = avg;\n"
+	"	}\n"
+	"	gl_FragColor = vec4(c + (rnd(p + 0.5) - 0.5) * 0.98 / 255.0, 1.0);\n"
+	"}\n";
+
+static GLuint
+dbshader(GLenum type, const char *src)
+{
+	GLuint s = glCreateShader(type);
+	GLint ok = 0;
+
+	glShaderSource(s, 1, &src, NULL);
+	glCompileShader(s);
+	glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+	if (!ok) {
+		char log[512] = "";
+		glGetShaderInfoLog(s, sizeof log, NULL, log);
+		wlr_log(WLR_ERROR, "deband shader: %s", log);
+		glDeleteShader(s);
+		return 0;
+	}
+	return s;
+}
+
+/* draws tex over the whole bound buffer; the context is current inside a pass */
+static int
+debanddraw(GLuint tex, int w, int h)
+{
+	static const GLfloat quad[] = {0, 0, 1, 0, 0, 1, 1, 1};
+	GLuint vs, fs;
+	GLint ok = 0;
+
+	if (!dbprog) {
+		vs = dbshader(GL_VERTEX_SHADER, dbvert);
+		fs = dbshader(GL_FRAGMENT_SHADER, dbfrag);
+		if (vs && fs) {
+			dbprog = glCreateProgram();
+			glAttachShader(dbprog, vs);
+			glAttachShader(dbprog, fs);
+			glBindAttribLocation(dbprog, 0, "pos");
+			glLinkProgram(dbprog);
+			glGetProgramiv(dbprog, GL_LINK_STATUS, &ok);
+			if (!ok) {
+				wlr_log(WLR_ERROR, "deband shader did not link");
+				glDeleteProgram(dbprog);
+				dbprog = 0;
+			}
+		}
+		glDeleteShader(vs);
+		glDeleteShader(fs);
+		if (!dbprog)
+			return 0;
+		dbtexloc = glGetUniformLocation(dbprog, "tex");
+		dbpxloc = glGetUniformLocation(dbprog, "px");
+	}
+	glViewport(0, 0, w, h);
+	glDisable(GL_BLEND);
+	glDisable(GL_SCISSOR_TEST);
+	glUseProgram(dbprog);
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, tex);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	glUniform1i(dbtexloc, 0);
+	glUniform2f(dbpxloc, 1.0f / w, 1.0f / h);
+	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
+	glEnableVertexAttribArray(0);
+	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	glDisableVertexAttribArray(0);
+	glBindTexture(GL_TEXTURE_2D, 0);
+	glUseProgram(0);
+	return 1;
+}
+
+void
+debandfree(Monitor *m)
+{
+	wlr_swapchain_destroy(m->dbsc);
+	m->dbsc = NULL;
+	if (m->dbtl)
+		wlr_drm_syncobj_timeline_unref(m->dbtl);
+	m->dbtl = NULL;
+}
+
+/* the scene into dbsc, then dbsc through the deband shader into the output's
+ * own buffer; 0 leaves the frame to a plain wlr_scene_output_commit() */
+static int
+debandcommit(Monitor *m)
+{
+	struct wlr_output *o = m->wlr_output;
+	struct wlr_output_state st;
+	struct wlr_buffer_pass_options po = {0};
+	struct wlr_render_pass *pass = NULL;
+	struct wlr_texture *tex = NULL;
+	struct wlr_buffer *out = NULL;
+	struct fx_texture_attribs ta;
+	pixman_region32_t whole;
+	int ok = 0;
+
+	if (!wlr_scene_output_needs_frame(m->scene_output))
+		return 1;
+	if (m->dbsc && (m->dbsc->width != o->width || m->dbsc->height != o->height))
+		debandfree(m);
+	/* same format and modifiers as the output's own buffers, made by a plain commit first */
+	if (!m->dbsc && (!o->swapchain
+			|| !(m->dbsc = wlr_swapchain_create(alloc, o->width, o->height, &o->swapchain->format))))
+		return 0;
+	wlr_output_state_init(&st);
+	if (!wlr_scene_output_build_state(m->scene_output, &st,
+			&(struct wlr_scene_output_state_options){.swapchain = m->dbsc}))
+		goto out;
+	/* nothing drawn, or the output is turning off */
+	if (!(st.committed & WLR_OUTPUT_STATE_BUFFER) || !wlr_swapchain_has_buffer(m->dbsc, st.buffer)) {
+		ok = wlr_output_commit_state(o, &st);
+		goto out;
+	}
+	/* KMS must wait for this pass, not for the scene's */
+	if (st.committed & WLR_OUTPUT_STATE_WAIT_TIMELINE) {
+		if (!m->dbtl)
+			m->dbtl = wlr_drm_syncobj_timeline_create(wlr_backend_get_drm_fd(o->backend));
+		po.signal_timeline = m->dbtl;
+		po.signal_point = ++m->dbpoint;
+	}
+	if (!wlr_output_configure_primary_swapchain(o, &st, &o->swapchain)
+			|| !(out = wlr_swapchain_acquire(o->swapchain))
+			|| !(tex = wlr_texture_from_buffer(drw, st.buffer)))
+		goto out;
+	fx_texture_get_attribs(tex, &ta);
+	if (ta.target != GL_TEXTURE_2D || !(pass = wlr_renderer_begin_buffer_pass(drw, out, &po)))
+		goto out;
+	ok = debanddraw(ta.tex, o->width, o->height);
+	if (po.signal_timeline == NULL && (st.committed & WLR_OUTPUT_STATE_WAIT_TIMELINE))
+		glFinish();
+	if (!wlr_render_pass_submit(pass) || !ok) {
+		ok = 0;
+		goto out;
+	}
+	wlr_output_state_set_buffer(&st, out);
+	if (po.signal_timeline)
+		wlr_output_state_set_wait_timeline(&st, m->dbtl, m->dbpoint);
+	/* the shader reads 32 px around every change: the whole frame is new */
+	pixman_region32_init_rect(&whole, 0, 0, o->width, o->height);
+	wlr_output_state_set_damage(&st, &whole);
+	pixman_region32_fini(&whole);
+	ok = wlr_output_commit_state(o, &st);
+out:
+	if (tex)
+		wlr_texture_destroy(tex);
+	if (out)
+		wlr_buffer_unlock(out);
+	wlr_output_state_finish(&st);
+	return ok;
+}
+
+void
+commitmon(Monitor *m)
+{
+	int want = deband_on && xrdevice(m);
+
+	/* a client buffer scanned out directly would skip the shader */
+	if (want != m->dblock) {
+		wlr_output_lock_attach_render(m->wlr_output, want);
+		m->dblock = want;
+		if (!want)
+			debandfree(m);
+	}
+	if (!want || !debandcommit(m))
+		wlr_scene_output_commit(m->scene_output, NULL);
+}
+
+void
+debandtoggle(const Arg *arg)
+{
+	Monitor *m;
+
+	deband_on = !deband_on;
+	statewrite("deband", deband_on ? "1\n" : "0\n");
+	/* the output's buffers hold shader output the scene never drew */
+	wl_list_for_each(m, &mons, link) {
+		wlr_damage_ring_add_whole(&m->scene_output->damage_ring);
+		wlr_output_update_needs_frame(m->wlr_output);
+	}
+}
+
 void
 driftapply(Monitor *m)
 {
@@ -4482,6 +4712,7 @@ cleanupmon(struct wl_listener *listener, void *data)
 	m->wlr_output->data = NULL;
 	wlr_output_layout_remove(output_layout, m->wlr_output);
 	wlr_scene_output_destroy(m->scene_output);
+	debandfree(m);
 
 	closemon(m);
 	closeanimclear(m);
@@ -6118,7 +6349,10 @@ gpureset(struct wl_listener *listener, void *data)
 
 	wlr_compositor_set_renderer(compositor, drw);
 
+	/* the deband program and buffers belonged to the old renderer */
+	dbprog = 0;
 	wl_list_for_each(m, &mons, link) {
+		debandfree(m);
 		wlr_output_init_render(m->wlr_output, alloc, drw);
 	}
 
@@ -8287,7 +8521,7 @@ rendermon(struct wl_listener *listener, void *data)
 	/* a mirror repaints the scene where its source is; the source's frame
 	 * drives every animation */
 	if (m->mirroring) {
-		wlr_scene_output_commit(m->scene_output, NULL);
+		commitmon(m);
 		clock_gettime(CLOCK_MONOTONIC, &now);
 		wlr_scene_output_send_frame_done(m->scene_output, &now);
 		return;
@@ -8436,7 +8670,7 @@ rendermon(struct wl_listener *listener, void *data)
 	if (skipframe)
 		goto skip;
 
-	wlr_scene_output_commit(m->scene_output, NULL);
+	commitmon(m);
 
 skip:
 	/* Let clients know a frame has been rendered */
@@ -9292,6 +9526,7 @@ cfgaction(const char *act, void (**func)(const Arg *), Arg *arg)
 		{ "wm:reload",                reloadconfig,         {0} },
 		{ "wm:xr",                    xrtoggle,             {0} },
 		{ "wm:sbs",                   sbstoggle,            {0} },
+		{ "wm:deband",                debandtoggle,         {0} },
 		{ "wm:xr_recenter",           xrrecenter,           {0} },
 		{ "wm:restart",               reloadconfig,         {0} },
 		{ "wm:overview",              overviewtoggle,       {0} },
@@ -9869,6 +10104,11 @@ setup(void)
 	if (layoutstatepath(xrstate, sizeof xrstate - 5)
 			&& (f = fopen(strcat(xrstate, "/sbs"), "r"))) {
 		sbs_stretch = fgetc(f) != '0';
+		fclose(f);
+	}
+	if (layoutstatepath(xrstate, sizeof xrstate - 8)
+			&& (f = fopen(strcat(xrstate, "/deband"), "r"))) {
+		deband_on = fgetc(f) != '0';
 		fclose(f);
 	}
 
