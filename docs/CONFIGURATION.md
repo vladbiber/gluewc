@@ -405,9 +405,11 @@ xr_fov    = 44.5   # diagonal field of view of the glasses, in degrees
 ```
 
 Head tracking comes from [XRLinuxDriver](https://github.com/wheaney/XRLinuxDriver).
-Run it in external mode (`xr_driver_cli -em`) so the head no longer moves the
-mouse. Without the driver the band does not move: the neighbours just peek in
-at the edges. Mod+X recenters, Mod+Shift+X turns the band on or off. Only
+Run it in virtual display mode (`xr_driver_cli -vd`): that publishes the pose
+and stops the head moving the mouse. Its installer needs systemd; elsewhere,
+copy the binary, its libraries and its udev rule by hand and start `xrDriver`
+from `autostart` with `LD_LIBRARY_PATH` set to the libraries. Without the
+driver the band does not move: the neighbours just peek in at the edges. Mod+X recenters, Mod+Shift+X turns the band on or off. Only
 turning left and right is followed, and the drift layout keeps its own canvas.
 
 ## Bars and shells

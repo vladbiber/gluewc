@@ -2087,7 +2087,7 @@ wsdragend(int cancelled, uint32_t time)
 }
 
 /* XR glasses.  XRLinuxDriver publishes the head pose in SysV shared memory
- * keyed on /tmp/shader_runtime_<name>; external mode keeps it off the mouse.
+ * keyed on /tmp/shader_runtime_<name>; virtual display mode (-vd) keeps it off the mouse.
  * The workspaces are cards in a band to the left and right, fixed in the
  * room: turning the head pans over them and the one looked at takes focus.
  * shortcut: yaw only, linear angle to pixel and no look-ahead; a curved wall
